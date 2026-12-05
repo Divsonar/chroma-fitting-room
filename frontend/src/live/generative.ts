@@ -7,6 +7,7 @@ export type MirrorContext = {
   slotB?: string | null;
   hasReference: boolean;
   busy: boolean;
+  busyKind?: "try_on" | "edit" | "reference";
 };
 
 export type MirrorAction = {

@@ -8,7 +8,7 @@ export type StyledLook = {
 };
 export type GenerationMode = 'try_on' | 'reference' | 'edit';
 type GenerateInput = {mode: GenerationMode; person?: string; garment?: string; description?: string};
-export type GeneratedImage = {image: string; model: string; latencyMs: number};
+export type GeneratedImage = {image: string; decoded: HTMLImageElement; model: string; latencyMs: number};
 
 export function garmentDescription(value:string) {
   return value.trim().replace(/^(?:(?:please|could you|can you)\s+)*(?:generate|create|make|design|draw|add)\s+(?:(?:me|a|an|another|new|the|garment|wardrobe|product|studio|photographic)\s+)*(?:reference(?: image)?|image|photo(?:graph)?)(?:\s+(?:for|of|showing|depicting))?\s*[:,-]?\s*/i,'')
@@ -100,11 +100,25 @@ export async function comparisonPhoto(url: string) {
 }
 
 export async function generateImage(token: string, input: GenerateInput, signal: AbortSignal): Promise<GeneratedImage> {
-  const response = await fetch('/api/mirror/generate', {
+  const submit = () => fetch('/api/mirror/generate', {
     method:'POST', cache:'no-store', signal,
     headers:{'Content-Type':'application/json', Authorization:'Bearer '+token},
     body:JSON.stringify(input),
   });
+  let response = await submit();
+  // A just-cancelled request may still be releasing the server's per-session slot.
+  // Only 409 is safe to retry: admission rejected it before model dispatch.
+  for (const delay of [180, 350, 700, 1200]) {
+    if (response.status !== 409) break;
+    await response.body?.cancel();
+    await new Promise<void>((resolve, reject) => {
+      signal.throwIfAborted();
+      const abort = () => { clearTimeout(timer); reject(signal.reason); };
+      const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, delay);
+      signal.addEventListener('abort', abort, {once:true});
+    });
+    response = await submit();
+  }
   let data;
   try { data = await response.json(); }
   catch { throw new Error('The image service could not finish this request. Please try again.'); }
@@ -113,6 +127,7 @@ export async function generateImage(token: string, input: GenerateInput, signal:
     throw new Error(detail || (response.status === 429 ? 'The image service is busy. Please try again shortly.' : 'Generation could not finish. Please try again.'));
   }
   if (!/^data:image\/(jpeg|png|webp);base64,/i.test(data.image || '')) throw new Error('The image service returned an unreadable result.');
-  await loadImage(data.image);
-  return {image:data.image, model:String(data.model || 'Google image model'), latencyMs:Math.max(0, Number(data.latencyMs) || 0)};
+  const decoded = await loadImage(data.image);
+  signal.throwIfAborted();
+  return {image:data.image, decoded, model:String(data.model || 'Google image model'), latencyMs:Math.max(0, Number(data.latencyMs) || 0)};
 }
