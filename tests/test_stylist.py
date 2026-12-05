@@ -119,6 +119,7 @@ class StylingTools(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(str(request.url), "https://generativelanguage.googleapis.com/v1beta/decisions")
             payload = json.loads(request.content)
             self.assertEqual(payload["model"], "gemini-decision-1")
+            self.assertEqual(set(payload["questions"]), {"styling_choice", "palette_base", "palette_accent", "palette_scheme"})
             blocks = payload["input"]
             self.assertIn("Formal dinner", blocks[0]["text"])
             for index, slot in ((1, "A"), (3, "B")):
@@ -132,6 +133,57 @@ class StylingTools(unittest.IsolatedAsyncioTestCase):
         with patch("httpx.AsyncClient", return_value=transport_client):
             result = await decisions.decide("test-key", self.room.looks, "Formal dinner", "muted")
         self.assertEqual(result, Decision("B", 0.879123))
+
+    async def test_one_decisions_request_supplies_roles_to_board_and_voice(self):
+        self.capture_pair()
+        answers = {
+            "styling_choice": {"choice": "B", "confidence": 0.879123},
+            "palette_scheme": {"choice": "warm_metal", "confidence": 0.812345},
+            "palette_base": {"choice": "ivory", "confidence": 0.85945},
+            "palette_accent": {"choice": "gold", "confidence": 0.903},
+        }
+        requests = []
+        def handler(request):
+            requests.append(request)
+            return httpx.Response(200, json={"answers": answers})
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with patch("httpx.AsyncClient", return_value=client), \
+                patch("backend.stylist.decisions.configured_key", return_value="test"):
+            context = await self.room.comparison_guidance()
+            palette = self.room.decision_palette()
+            self.assertIn("base Ivory (#F4EFE2)", context)
+            self.assertEqual(palette["source"], "Gemini Decisions")
+            self.assertEqual([c["role"] for c in palette["colors"]], ["base", "neutral", "accent"])
+            self.assertEqual(palette["colors"][0]["confidence"], 0.85945)
+            self.assertEqual(palette["schemeConfidence"], 0.812345)
+            self.assertNotIn("confidence", palette["colors"][1])
+            self.assertEqual(self.room.decision_preview()["confidence"], 0.879123)
+            reply, event = await self.call("compare_looks", {**self.comparison, "choice": "B", "colors": []})
+            self.assertEqual(reply["decisions_palette"], palette["colors"])
+            self.assertEqual(event["palette_source"], "Gemini Decisions")
+            self.assertEqual(event["colors"], palette["colors"])
+            reply, event = await self.call("compare_looks", {**self.comparison, "choice": "B"})
+            self.assertEqual(event["palette_source"], "Gemini Live")
+            self.assertEqual(reply["displayed_colors"], self.comparison["colors"])
+            self.assertEqual(len(requests), 1)
+            self.room.set_preferences("a different occasion", "")
+            self.assertIsNone(self.room.decision_palette())
+
+    def test_confident_accent_survives_an_unresolved_scheme_and_base(self):
+        answers = {
+            "palette_base": {"choice": "ivory", "confidence": 0.48},
+            "palette_scheme": {"choice": "unclear", "confidence": 0.92},
+            "palette_accent": {"choice": "gold", "confidence": 0.8733},
+        }
+        colors, name, score = decisions._palette_result(answers)
+        self.assertIsNone(name)
+        self.assertIsNone(score)
+        self.assertEqual([(c.role,c.name,c.confidence) for c in colors], [("accent","Soft gold",0.8733)])
+        for unusable in ({"choice": "unclear", "confidence": 0.99},
+                         {"choice": "invented", "confidence": 0.99},
+                         {"choice": "gold", "confidence": 0.59},
+                         {"choice": "gold", "confidence": float("nan")}):
+            self.assertEqual(decisions._palette_result({**answers, "palette_accent": unusable})[0], ())
 
     async def test_decisions_failure_keeps_live_advice_and_omits_number(self):
         self.capture_pair()

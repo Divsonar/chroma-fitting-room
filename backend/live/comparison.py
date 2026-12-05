@@ -34,7 +34,8 @@ class ComparisonTurns:
         self.request_id = f"{self.prefix}-{self.serial}"
         self.preview = None
         self.stream.evidence.reset()
-        await self.stream.ws.send_json({"type": "comparison_pending"})
+        keep_palette = self.stream.palette_revision == self.stream.stylist.revision and self.stream.palette_priority > 0
+        await self.stream.ws.send_json({"type": "comparison_pending", "keepPalette": keep_palette})
         await self.jobs.put((self.serial, prompt, call, response))
 
     async def wearer_interrupted(self):
@@ -54,7 +55,7 @@ class ComparisonTurns:
             if self.serial == serial:
                 sampled = self.stream.stylist.sampled_palette()
                 if sampled:
-                    await self.stream.ws.send_json(sampled)
+                    await self.stream.publish_palette(sampled)
                 self.guidance = await self.stream.stylist.comparison_guidance()
             if self.serial != serial:
                 if call:
@@ -62,8 +63,7 @@ class ComparisonTurns:
                 continue
             self.preview = self.stream.stylist.decision_preview()
             if self.preview:
-                await self.stream.ws.send_json(self.preview)
-                await self.stream.evidence.set_locked(self.preview["choice"] == "insufficient")
+                await self.stream.publish_preview(self.preview)
             self.guidance += f" Comparison request_id: {self.request_id}. Copy that request_id into compare_looks."
             await self.stream.memory(prompt + " " + self.guidance, complete=call is None)
             if self.serial == serial:

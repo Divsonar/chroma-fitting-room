@@ -179,7 +179,7 @@ export default function Mirror() {
               <button type="button" className="text-action" onClick={() => setModal('clear')}>Clear</button></div>}
           </section>
           <section className="palette-section"><div className="section-eyebrow"><span className="eyebrow"><Icon name="light" size={14}/>Color notes</span>
-            {(editorial || palette.length > 0) && <span className="sample-tag">{editorial ? 'Studio sample' : mirror.paletteSource === 'Photo samples' ? 'Photo samples' : 'Gemini palette'}</span>}</div>
+            {(editorial || palette.length > 0) && <span className="sample-tag">{editorial ? 'Studio sample' : mirror.paletteSource ?? 'Gemini Live'}</span>}</div>
             <h2>Your palette</h2>
             {palette.length ? <><div className="palette">{palette.map((color, index) => <div className="color-chip" key={color.hex + index}>
               <span style={{backgroundColor: /^#[0-9a-f]{6}$/i.test(color.hex) ? color.hex : 'transparent'}}/><strong>{color.name}</strong><small>{color.hex.toUpperCase()}</small>

@@ -2,6 +2,7 @@
 
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock
+from unittest.mock import patch
 
 from google.genai import types
 
@@ -60,3 +61,24 @@ class UncertainFollowup(IsolatedAsyncioTestCase):
         await comparison.request("Compare again.")
         await comparison.wearer_interrupted()
         self.assertFalse(comparison.waiting)
+
+    async def test_decisions_palette_is_published_with_verdict_and_kept_if_live_omits_swatches(self):
+        def palette(source, colors):
+            return {"type": "palette", "source": source, "colors": colors, "lighting": "Approximate swatch."}
+        swatches = [{"name": "Moss", "hex": "#566747"}]
+        sample = palette("Photo samples", swatches)
+        decision = palette("Gemini Decisions", swatches)
+        live = palette("Gemini Live", swatches)
+        preview = {"type": "comparison_preview", "choice": "B", "source": "Gemini Decisions", "confidence": .89}
+        await self.stream.publish_palette(sample)
+        with patch.object(self.stream.stylist, "decision_palette", return_value=decision):
+            await self.stream.publish_preview(preview)
+        await self.stream.publish_palette(palette("Gemini Live", []))
+        await self.stream.publish_palette(sample)
+        await self.stream.publish_palette(live)
+        await self.stream.publish_palette(decision)
+        seen = [call.args[0] for call in self.stream.ws.send_json.await_args_list]
+        self.assertEqual(seen, [sample, preview, decision, live])
+        self.stream.stylist.set_preferences("Gallery", "")
+        await self.stream.publish_palette(sample)
+        self.assertEqual(self.stream.ws.send_json.await_args.args[0], sample)

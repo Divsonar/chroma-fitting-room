@@ -114,6 +114,25 @@ class Stream:
         self.synced = False
         self.comparison = ComparisonTurns(self)
         self.evidence = EvidenceGuard(self)
+        self.palette_revision = None
+        self.palette_priority = 0
+
+    async def publish_palette(self, event):
+        if not event:
+            return
+        if self.palette_revision != self.stylist.revision:
+            self.palette_priority = 0
+            self.palette_revision = self.stylist.revision
+        source = event.get("source", "Gemini Live")
+        priority = {"Photo samples": 1, "Gemini Decisions": 2, "Gemini Live": 3}[source] if event["colors"] else 0
+        if priority >= self.palette_priority:
+            self.palette_priority = priority
+            await self.ws.send_json({**event, "source": source})
+
+    async def publish_preview(self, verdict):
+        await self.ws.send_json(verdict)
+        await self.publish_palette(self.stylist.decision_palette())
+        await self.evidence.set_locked(verdict["choice"] == "insufficient")
 
     async def memory(self, text, *, complete=True, photos=True):
         parts = []
@@ -163,8 +182,7 @@ class Stream:
             self.stylist.set_preferences(occasion, preference)
             restored = self.stylist.decision_preview()
             if restored:
-                await self.evidence.set_locked(restored["choice"] == "insufficient")
-                await self.ws.send_json({**restored, "type": "comparison"})
+                await self.publish_preview({**restored, "type": "comparison"})
             if looks or occasion or preference:
                 await self.memory(f"My stated occasion is {occasion!r}. My style preference is {preference!r}. "
                                   "Keep the labeled options as my current fitting-room references.",
@@ -290,8 +308,11 @@ class Stream:
                     self.ticket.handle = update.new_handle if update.resumable else None
                 if msg.go_away:
                     return
-                if msg.voice_activity and msg.voice_activity.voice_activity_type == "ACTIVITY_START":
+                voice = msg.voice_activity
+                vad = msg.voice_activity_detection_signal
+                if (voice and voice.voice_activity_type == "ACTIVITY_START") or (vad and vad.vad_signal_type == "VAD_SIGNAL_TYPE_SOS"):
                     self.evidence.reset()
+                    await self.ws.send_json({"type": "wearer_speaking"})
                     await self.comparison.wearer_interrupted()
                 if msg.tool_call_cancellation:
                     cancelled = set(msg.tool_call_cancellation.ids or [])
@@ -325,12 +346,16 @@ class Stream:
                                 await self.ws.send_json({**event, "request": self.capture_requests[slot]})
                         else:
                             if event:
-                                await self.ws.send_json(event)
+                                if event.get("type") == "palette":
+                                    await self.publish_palette(event)
+                                else:
+                                    await self.ws.send_json(event)
                                 if event.get("type") == "comparison":
                                     await self.evidence.set_locked(event["choice"] == "insufficient")
                                     self.evidence.reset()
                                     if "colors" in event and "lighting" in event:
-                                        await self.ws.send_json({"type": "palette", "colors": event["colors"], "lighting": event["lighting"]})
+                                        await self.publish_palette({"type": "palette", "source": event.get("palette_source", "Gemini Live"),
+                                                                    "colors": event["colors"], "lighting": event["lighting"]})
                                     await self.answer_call(call, result)
                                     self.comparison.cancel()
                                     continue

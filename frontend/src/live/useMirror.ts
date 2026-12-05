@@ -10,13 +10,14 @@ type Looks = Record<Slot, Look | null>;
 type StartOptions = { voiceCapture?: boolean };
 type ServerMessage =
   | { type: "ready"; resume: string; model: string }
-  | { type: "reconnecting" | "interrupted" | "turn_complete" }
+  | { type: "reconnecting" | "interrupted" | "turn_complete" | "wearer_speaking" }
   | { type: "caption"; speaker: string; text: string }
   | { type: "capture_request" | "capture_cancelled"; slot: Slot; request: string }
   | { type: "snapshot_ack"; slot: Slot; id: number; accepted: boolean }
   | { type: "palette"; colors: Swatch[]; lighting: string; source?: string }
   | { type: "comparison" | "comparison_preview"; choice: string; reason: string; source: string; confidence?: number; evaluatedChoice?: string }
-  | { type: "comparison_pending" | "comparison_cancelled" }
+  | { type: "comparison_pending"; keepPalette?: boolean }
+  | { type: "comparison_cancelled" }
   | { type: "comparison_unavailable"; message: string }
   | { type: "preferences"; preference: string; occasion: string }
   | { type: "error"; message: string };
@@ -83,6 +84,8 @@ class Mirror {
   private connectTimer = 0;
   private retryTimer = 0;
   private confirmTimer = 0;
+  private remoteTurnEnded = false;
+  private speechFrames = 0;
   private captureID = 0;
   private voiceRequest: string | null = null;
   private staged: Partial<Record<Slot, { id: number; image: string }>> = {};
@@ -124,6 +127,8 @@ class Mirror {
     this.voiceRequest = null;
     this.staged = {};
     this.greeted = this.flipping = false;
+    this.remoteTurnEnded = false;
+    this.speechFrames = 0;
     this.retries = 0;
   }
   private finish(status: "ended" | "error", error: string | null = null) {
@@ -165,8 +170,16 @@ class Mirror {
       this.video.playsInline = true;
       this.video.autoplay = true;
       this.video.srcObject = media;
-      await Promise.all([this.video.play(), this.audio.microphone(media, bytes => {
-        if (!this.state.muted) this.sendMedia(1, bytes);
+      const echoCancelled = media.getAudioTracks()[0]?.getSettings().echoCancellation === true;
+      await Promise.all([this.video.play(), this.audio.microphone(media, (bytes, rms) => {
+        if (this.state.muted) return;
+        this.sendMedia(1, bytes);
+        if (echoCancelled && this.remoteTurnEnded && this.state.status === "speaking") {
+          // The server may have generated the whole utterance before local playout.
+          // Three voiced 40 ms mic frames cancel just that residual speaker queue.
+          this.speechFrames = rms > 0.035 ? this.speechFrames + 1 : 0;
+          if (this.speechFrames >= 3) this.stopPlaybackTail();
+        } else this.speechFrames = 0;
       })]);
       if (generation !== this.generation) return;
       media.getTracks().forEach(track => this.watchTrack(track, generation));
@@ -209,6 +222,7 @@ class Mirror {
       if (this.socket !== socket || generation !== this.generation) return;
       if (event.data instanceof ArrayBuffer) {
         if (!this.ready) return;
+        this.remoteTurnEnded = false;
         this.update({ status: "speaking" });
         this.audio?.play(event.data, () => {
           if (this.active()) this.update({ status: "listening" });
@@ -240,6 +254,14 @@ class Mirror {
     this.newCaption = true;
     this.update({ status, level: 0, caption: "", pendingCapture: null });
   }
+  private stopPlaybackTail() {
+    if (this.remoteTurnEnded && this.state.status === "speaking") {
+      this.audio?.interrupt();
+      this.update({ status: "listening", level: 0, caption: "" });
+      this.newCaption = true;
+    }
+    this.speechFrames = 0;
+  }
   private message(msg: ServerMessage) {
     switch (msg.type) {
       case "ready": {
@@ -261,8 +283,10 @@ class Mirror {
         this.interrupt("reconnecting");
         break;
       case "interrupted": this.interrupt("listening"); break;
-      case "turn_complete": this.newCaption = true; break;
+      case "turn_complete": this.newCaption = true; this.remoteTurnEnded = true; break;
+      case "wearer_speaking": this.stopPlaybackTail(); break;
       case "caption": {
+        if (msg.speaker === "You") this.stopPlaybackTail();
         const fresh = this.newCaption || this.captionSpeaker !== msg.speaker;
         const caption = fresh ? msg.speaker + " · " + msg.text : this.state.caption + msg.text;
         this.newCaption = false;
@@ -304,7 +328,7 @@ class Mirror {
         this.audio?.interrupt();
         this.newCaption = true;
         this.update({ ...emptyComparison, comparisonPending: true, recommendation: "Comparing your two looks…", status: "listening",
-          caption: "", level: 0, palette: [], paletteSource: null, lighting: "" });
+          caption: "", level: 0, ...(msg.keepPalette ? {} : { palette: [], paletteSource: null, lighting: "" }) });
         break;
       case "comparison_unavailable":
         this.update({ ...emptyComparison, comparisonPending: false, recommendation: msg.message });

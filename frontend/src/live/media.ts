@@ -49,7 +49,7 @@ export class MirrorAudio {
     this.analyser.connect(this.ctx.destination);
   }
 
-  async microphone(stream: MediaStream, send: (pcm: Uint8Array) => void) {
+  async microphone(stream: MediaStream, send: (pcm: Uint8Array, rms: number) => void) {
     await this.ctx.audioWorklet.addModule(workletURL);
     if (this.ctx.state === "closed") return;
     this.source = this.ctx.createMediaStreamSource(stream);
@@ -62,7 +62,7 @@ export class MirrorAudio {
     this.recorder.connect(silence).connect(this.ctx.destination);
     this.recorder.port.onmessage = ({ data }: MessageEvent<{ pcm: ArrayBuffer; level: number }>) => {
       this.micLevel = data.level;
-      send(new Uint8Array(data.pcm));
+      send(new Uint8Array(data.pcm), data.level);
     };
   }
 

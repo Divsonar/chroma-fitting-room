@@ -66,6 +66,10 @@ class StylistSession:
     def looks(self) -> dict[str, bytes]:
         return self._looks.copy()
 
+    @property
+    def revision(self) -> int:
+        return self._revision
+
     def sampled_palette(self) -> dict | None:
         return observed_palette(self._looks)
 
@@ -116,7 +120,13 @@ class StylistSession:
                 raise ValueError("Unknown stylist tool.")
         except ValueError as exc:
             return {"error": str(exc)}, None
-        return {"status": "displayed"}, event
+        response = {"status": "displayed"}
+        if name == "show_palette":
+            response["displayed_colors"] = event["colors"]
+            recommendation = self.decision_palette()
+            if recommendation:
+                response["decisions_palette"] = recommendation["colors"]
+        return response, event
 
     async def comparison_guidance(self) -> str:
         """Seed the current decision before native speech or tool proposals begin."""
@@ -132,6 +142,15 @@ class StylistSession:
         )
         if score is None:
             return "Evaluate both pinned references for the current styling brief." + action
+        if score.palette:
+            named = ", ".join(f"{c.role} {c.name} ({c.hex})" for c in score.palette)
+            action += (
+                f" The displayed Gemini Decisions palette recommends {named}. These hexes are "
+                "representative color samples. Describe how the named colors relate to the clothes "
+                "and accessories. Refine the palette only when the images support a better choice."
+            )
+            if len(score.palette) == 1:
+                action += " Only this color role is confirmed. You may explain it as a single coordinating color."
         if score.confidence < MIN_DECISION_CONFIDENCE or score.choice == "insufficient":
             return (
                 "The current reference evaluation is INSUFFICIENT. There is no recommendation for A or B. "
@@ -139,12 +158,40 @@ class StylistSession:
             ) + action
         return f"The bounded evaluation for this styling brief selected {score.choice}. Inspect its visual basis." + action
 
-    def decision_preview(self) -> dict | None:
-        """Publish only the actual bound answer before Gemini Live explains its visual basis."""
+    def _current_score(self) -> decisions.Decision | None:
         if self._scored_revision != self._revision:
             self._restore_decision()
-        score = self._score
-        if self._scored_revision != self._revision or score is None:
+        return self._score if self._scored_revision == self._revision else None
+
+    def decision_palette(self) -> dict | None:
+        """Current provider-selected color roles from the same call as the A/B decision."""
+        score = self._current_score()
+        if not score or not score.palette:
+            return None
+        if score.scheme_name:
+            provenance = f"Gemini Decisions recommends the {score.scheme_name.lower()} palette."
+        elif len(score.palette) == 1:
+            color = score.palette[0]
+            provenance = f"Gemini Decisions recommends {color.name.lower()} as a coordinating {color.role}. Other colors are unresolved."
+        else:
+            provenance = "Gemini Decisions recommends these coordinating colors."
+        event = {
+            "type": "palette", "source": "Gemini Decisions",
+            "colors": [
+                {"name": c.name, "hex": c.hex, "role": c.role,
+                 **({"confidence": c.confidence} if c.confidence is not None else {})}
+                for c in score.palette
+            ],
+            "lighting": provenance + " The swatches are representative and can look different in your lighting.",
+        }
+        if score.scheme_name:
+            event.update(scheme=score.scheme_name, schemeConfidence=score.scheme_confidence)
+        return event
+
+    def decision_preview(self) -> dict | None:
+        """Publish only the actual bound answer before Gemini Live explains its visual basis."""
+        score = self._current_score()
+        if score is None:
             return None
         event = {"type": "comparison_preview", "source": "Gemini Decisions", "confidence": score.confidence}
         if score.confidence < MIN_DECISION_CONFIDENCE:
@@ -184,6 +231,12 @@ class StylistSession:
         score = await self._decision(revision)
         if self._revision != revision:
             return {"status": "changed", "instruction": "Review the updated look references and brief."}, None
+        recommendation = self.decision_palette()
+        if recommendation and not event["colors"]:
+            event.update(colors=recommendation["colors"], lighting=recommendation["lighting"],
+                         palette_source=recommendation["source"])
+        elif event["colors"]:
+            event["palette_source"] = "Gemini Live"
         if score is not None:
             if score.confidence < MIN_DECISION_CONFIDENCE:
                 event.update(choice="insufficient", reason=CLARIFICATION, source="Gemini Decisions",
@@ -195,6 +248,7 @@ class StylistSession:
                 return {
                     "status": "revise",
                     "choice": score.choice,
+                    **({"decisions_palette": recommendation["colors"]} if recommendation else {}),
                     "instruction": (
                         "Review the images and call compare_looks with this choice and its visual reason. "
                         "If it cannot be supported, use insufficient and ask a specific clarifying question."
@@ -205,7 +259,12 @@ class StylistSession:
         else:
             voice = f"Give the displayed choice ({event['choice']}) and this reason: {event['reason']}"
         # Do not expose a rejected candidate to the voice model when asking for clarification.
-        return {"status": "displayed", "choice": event["choice"], "voice_instruction": voice}, event
+        response = {"status": "displayed", "choice": event["choice"], "voice_instruction": voice}
+        if recommendation:
+            response["decisions_palette"] = recommendation["colors"]
+        if event["colors"]:
+            response["displayed_colors"] = event["colors"]
+        return response, event
 
     async def _decision(self, revision: int) -> decisions.Decision | None:
         key = decisions.configured_key()
