@@ -41,7 +41,7 @@ PCM16 mono at 16 kHz + JPEG at up to 1 fps           in browser memory
 
 **Visual memory.** Each capture is associated with a named slot. The relay sends the labeled reference images with the comparison and reapplies the user’s occasion and preferences after reconnect. Sliding-window compression, resumption handles and GoAway handling keep the consultation going. Opaque, short-lived resume tickets are local to the Cloud Run process. [Google session management](https://aistudio.google.com/docs/live-api/session-management)
 
-**Styling and decisions.** Live calls four tools for snapshot consent, palette, preferences, and comparison. The optional Decisions request evaluates both frozen JPEGs and the wearer’s brief. Its choices are A, B, both, and insufficient evidence. Below the application’s 0.70 threshold, the stylist requests clarification. Confidence appears only when the provider supplies it. If Decisions is unavailable, Live can give a visual recommendation without a score. [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api)
+**Styling and decisions.** Live calls four tools for snapshot consent, palette, preferences, and comparison. The optional Decisions request evaluates both frozen JPEGs and the wearer’s brief. Its choices are A, B, both, and insufficient evidence. Below the application’s 0.70 threshold, the stylist requests clarification. The board can show measured colors from the pinned photos while waiting for Gemini’s recommended palette and lighting note. A blocking comparison tool coordinates the spoken explanation with the current result. Confidence appears only when the provider supplies it. If Decisions is unavailable, Live can give a visual recommendation without a score. [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) · [Live tool behavior](https://aistudio.google.com/docs/live-api/tools#async-function-calling)
 
 **Google Cloud.** The single container serves the frontend and the Python WebSocket backend in `asia-southeast1`. Both model calls use the Gemini Developer API associated with the hackathon project. An authenticated Vertex request for `gemini-4-live` in `us-central1` was rejected. Google’s launch announcement describes enterprise access as forthcoming. [Google launch announcement](https://blog.google/innovation-and-ai/models-and-research/gemini-models/gemini-4-live-gemini-4-live-translate/) · [Cloud Run WebSockets](https://docs.cloud.google.com/run/docs/triggering/websockets)
 
@@ -107,17 +107,26 @@ The public deployment scales from zero to one instance, allows eight concurrent 
 
 ## Verification
 
+These checks used the Singapore deployment on December 5, 2026. Browser tests used synthetic camera and microphone inputs. Spoken replies in the deployed tests came from Gemini.
+
 | Check | Observed result |
 | --- | --- |
 | Frontend type check and production build | Passed |
-| Python regression tests | 14 passed |
+| Python regression tests | 20 passed |
 | Public Cloud Run | HTTPS app and health route accessible without sign-in |
 | Native Live, direct | Received 19,202 bytes of 24 kHz PCM, peak amplitude 16,147 |
 | Native Live, through Cloud Run | Received 24,002 bytes of PCM, peak amplitude 15,959 |
+| Deployed Edge journey, synthetic shopper and real Google services | 187.04 s on one WebSocket, 178 JPEGs, 5,987,840 input PCM bytes, 1,672,812 output PCM bytes. Both looks captured by voice. Five interruption events stopped 22 queued playback buffers |
+| Deployed memory and recovery | In a separate 187.06 s continuous run, the stylist identified the two earlier frame shapes and the dinner occasion after minute two. After a forced WebSocket reconnect, the thumbnails matched byte-for-byte and Gemini correctly recalled rectangular A, round B, and the formal dinner |
 | Decisions API | A real request comparing two synthetic eyewear diagrams chose A with confidence 0.951758693888482 |
 | Controlled Edge soak | 185.0 s, 176 JPEG frames, 5,920,000 input PCM bytes. Used synthetic capture devices and a scripted provider to exercise reconnect, cancellation and local saves deterministically |
+| Repeatable native network soak | 185.0 s on a single socket, 180 JPEGs and 5,920,000 PCM input bytes. Google returned 314,880 bytes of non-silent audio chunks after the occasion changed at 145 s |
 
 Run the Python suite with `python -m unittest discover -s tests`. For the controlled browser journey, build the frontend, install `playwright==1.65.3` and Microsoft Edge, then run `python -m tests.browser_journey --seconds 185`. The provider double runs inside the test process. Production uses the Google SDK.
+
+For an independent real-provider network test, install `Pillow==12.3.0` in the test environment and run `python -m tests.native_soak --url https://YOUR-CHROMA-SERVICE`. This uses project quota. It sends synthetic frames and paced microphone packets for 185 seconds and requires a non-silent native response to a new occasion after minute two.
+
+To record a private session on Windows, install Playwright and its FFmpeg component (`python -m playwright install ffmpeg`) and run `python -m scripts.record_demo https://YOUR-CHROMA-SERVICE`. The local recorder opens Edge, asks which tab to share and requests microphone access. Select the fitting room tab and include its audio. It mixes the wearer and the actual Gemini output, caps the take below three minutes, and writes to the Git-ignored `recordings/` directory.
 
 ## Credits
 

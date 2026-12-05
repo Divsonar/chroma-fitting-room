@@ -7,6 +7,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+from google.genai import types
+
 from backend.live import router as endpoint
 from backend.live.provider import live_config
 from backend.stylist import StylistSession
@@ -33,6 +35,8 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(config.input_audio_transcription)
         self.assertIsNotNone(config.output_audio_transcription)
         self.assertEqual([str(x.value) for x in config.response_modalities], ["AUDIO"])
+        declared = {f.name: f.behavior for f in config.tools[0].function_declarations}
+        self.assertEqual(declared["compare_looks"].value, "BLOCKING")
 
     async def test_control_flood_rejected(self):
         stream = endpoint.Stream(AsyncMock(), AsyncMock(), StylistSession(), endpoint.Ticket(1))
@@ -70,3 +74,35 @@ class Protocol(unittest.IsolatedAsyncioTestCase):
             client.assert_not_called()
             ws.accept.assert_not_awaited()
             ws.close.assert_awaited_once_with(code=1008)
+
+    async def test_early_audio_and_old_comparison_stay_off_the_mirror(self):
+        ws = AsyncMock()
+        room = StylistSession()
+        for slot in ("A", "B"):
+            room.set_look(slot, bytes.fromhex("ffd8ffe0") + slot.encode() + bytes.fromhex("ffd9"))
+        args = {"choice": "A", "reason": "The dark rim repeats the jacket color.",
+                "colors": [{"name": "Navy", "hex": "#182A40"}], "lighting": "Warm light."}
+        def audio(text, pcm):
+            return {"output_transcription": {"text": text},
+                    "model_turn": {"parts": [{"inline_data": {"mime_type": "audio/pcm", "data": pcm}}]}}
+        def call(request_id):
+            return {"function_calls": [{"name": "compare_looks", "id": request_id,
+                                        "args": {**args, "request_id": request_id}}]}
+        async def events():
+            yield types.LiveServerMessage(server_content=audio("premature", b"early"))
+            yield types.LiveServerMessage(tool_call=call("expired"))
+            yield types.LiveServerMessage(tool_call=call("current"), server_content=audio("premature", b"early"))
+            yield types.LiveServerMessage(server_content=audio("confirmed", b"ready"))
+            yield types.LiveServerMessage(go_away={"time_left": "1s"})
+        upstream = SimpleNamespace(receive=events, send_tool_response=AsyncMock())
+        stream = endpoint.Stream(ws, upstream, room, endpoint.Ticket(1))
+        stream.comparison.waiting = stream.comparison.prepared = True
+        stream.comparison.request_id = "current"
+        with patch("backend.stylist.decisions.configured_key", return_value=None):
+            await stream.from_gemini()
+        ws.send_bytes.assert_awaited_once_with(b"ready")
+        outbound = [entry.args[0] for entry in ws.send_json.await_args_list]
+        self.assertEqual([e["type"] for e in outbound], ["comparison", "palette", "caption"])
+        self.assertEqual(outbound[-1]["text"], "confirmed")
+        first = upstream.send_tool_response.await_args_list[0].kwargs["function_responses"][0]
+        self.assertEqual(first.response["status"], "superseded")

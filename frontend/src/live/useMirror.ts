@@ -14,8 +14,10 @@ type ServerMessage =
   | { type: "caption"; speaker: string; text: string }
   | { type: "capture_request" | "capture_cancelled"; slot: Slot; request: string }
   | { type: "snapshot_ack"; slot: Slot; id: number; accepted: boolean }
-  | { type: "palette"; colors: Swatch[]; lighting: string }
-  | { type: "comparison"; choice: string; reason: string; source: string; confidence?: number; evaluatedChoice?: string }
+  | { type: "palette"; colors: Swatch[]; lighting: string; source?: string }
+  | { type: "comparison" | "comparison_preview"; choice: string; reason: string; source: string; confidence?: number; evaluatedChoice?: string }
+  | { type: "comparison_pending" | "comparison_cancelled" }
+  | { type: "comparison_unavailable"; message: string }
   | { type: "preferences"; preference: string; occasion: string }
   | { type: "error"; message: string };
 
@@ -24,6 +26,7 @@ type State = {
   canSwitchCamera: boolean; facingMode: FacingMode; level: number; caption: string;
   error: string | null; looks: Looks; palette: Swatch[]; lighting: string;
   recommendation: string; choice: string | null; source: string | null;
+  comparisonPending: boolean; paletteSource: string | null;
   confidence: number | null; evaluatedChoice: string | null; occasion: string;
   captions: boolean; voiceCapture: boolean; pendingCapture: Slot | null;
 };
@@ -59,7 +62,7 @@ class Mirror {
   state: State = {
     status: "idle", stream: null, muted: false, cameraOn: false, level: 0, facingMode: "user",
     canSwitchCamera: false, caption: "", captions: false, error: null, looks: loadLooks(),
-    palette: [], lighting: "", occasion: "", voiceCapture: false, pendingCapture: null, ...emptyComparison,
+    palette: [], paletteSource: null, comparisonPending: false, lighting: "", occasion: "", voiceCapture: false, pendingCapture: null, ...emptyComparison,
   };
   private listeners = new Set<() => void>();
   private generation = 0;
@@ -126,7 +129,7 @@ class Mirror {
   private finish(status: "ended" | "error", error: string | null = null) {
     this.release();
     this.update({ status, error, stream: null, muted: false, cameraOn: false, level: 0,
-      canSwitchCamera: false, voiceCapture: false, pendingCapture: null, caption: "" });
+      canSwitchCamera: false, voiceCapture: false, pendingCapture: null, comparisonPending: false, caption: "" });
   }
   dispose = () => { this.release(); };
   end = () => {
@@ -296,9 +299,22 @@ class Mirror {
         }
         break;
       }
-      case "palette": this.update({ palette: msg.colors, lighting: msg.lighting }); break;
+      case "palette": this.update({ palette: msg.colors, lighting: msg.lighting, paletteSource: msg.source ?? "Gemini Live" }); break;
+      case "comparison_pending":
+        this.audio?.interrupt();
+        this.newCaption = true;
+        this.update({ ...emptyComparison, comparisonPending: true, recommendation: "Comparing your two looks…", status: "listening",
+          caption: "", level: 0, palette: [], paletteSource: null, lighting: "" });
+        break;
+      case "comparison_unavailable":
+        this.update({ ...emptyComparison, comparisonPending: false, recommendation: msg.message });
+        break;
+      case "comparison_cancelled":
+        this.update(this.state.choice ? { comparisonPending: false } : { ...emptyComparison, comparisonPending: false });
+        break;
       case "comparison":
-        this.update({ choice: msg.choice, recommendation: msg.reason, confidence: msg.confidence ?? null,
+      case "comparison_preview":
+        this.update({ comparisonPending: msg.type === "comparison_preview", choice: msg.choice, recommendation: msg.reason, confidence: msg.confidence ?? null,
           source: msg.source, evaluatedChoice: msg.evaluatedChoice ?? null });
         break;
       case "preferences":
@@ -331,7 +347,7 @@ class Mirror {
     this.voiceRequest = null;
     this.update({ pendingCapture: null });
   };
-  compare = () => { if (this.state.looks.A && this.state.looks.B) this.send({ type: "compare" }); };
+  compare = () => { if (this.state.looks.A && this.state.looks.B && !this.state.comparisonPending) this.send({ type: "compare" }); };
   setOccasion = (value: string) => {
     const occasion = value.trim().slice(0, 160);
     if (occasion === this.state.occasion) return;
@@ -402,7 +418,7 @@ class Mirror {
     let error: string | null = null;
     try { localStorage.removeItem(storageKey); }
     catch { error = "The browser blocked deletion of saved looks. Clear this site's browser storage to remove them."; }
-    this.update({ looks: emptyLooks(), palette: [], lighting: "", ...emptyComparison, error });
+    this.update({ looks: emptyLooks(), palette: [], paletteSource: null, comparisonPending: false, lighting: "", ...emptyComparison, error });
     this.send({ type: "clear" });
   };
 }

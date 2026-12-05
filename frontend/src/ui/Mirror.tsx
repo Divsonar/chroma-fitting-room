@@ -174,12 +174,12 @@ export default function Mirror() {
               {looks[slot] && <img src={looks[slot].image} alt={looks[slot].label || 'Captured look ' + slot}/>}
               <span className="slot-label">Look {slot}</span><span className="slot-plus"><Icon name="plus" size={18}/></span>
             </button>)}</div>
-            {count > 0 && <div className="look-actions"><button type="button" className="small-button" disabled={!live || count < 2} onClick={mirror.compare}><Icon name="compare" size={14}/>Compare</button>
+            {count > 0 && <div className="look-actions"><button type="button" className="small-button" disabled={!live || count < 2 || mirror.comparisonPending} onClick={mirror.compare}><Icon name="compare" size={14}/>{mirror.comparisonPending ? 'Comparing…' : 'Compare'}</button>
               <button type="button" className="text-action" onClick={save}><Icon name="save" size={14}/>Save</button>
               <button type="button" className="text-action" onClick={() => setModal('clear')}>Clear</button></div>}
           </section>
           <section className="palette-section"><div className="section-eyebrow"><span className="eyebrow"><Icon name="light" size={14}/>Color notes</span>
-            {editorial && <span className="sample-tag">Studio sample</span>}</div>
+            {(editorial || palette.length > 0) && <span className="sample-tag">{editorial ? 'Studio sample' : mirror.paletteSource === 'Photo samples' ? 'Photo samples' : 'Gemini palette'}</span>}</div>
             <h2>Your palette</h2>
             {palette.length ? <><div className="palette">{palette.map((color, index) => <div className="color-chip" key={color.hex + index}>
               <span style={{backgroundColor: /^#[0-9a-f]{6}$/i.test(color.hex) ? color.hex : 'transparent'}}/><strong>{color.name}</strong><small>{color.hex.toUpperCase()}</small>

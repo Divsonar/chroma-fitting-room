@@ -18,6 +18,8 @@ from google.genai.errors import APIError
 
 from backend.stylist import DecisionBudget, StylistSession
 from .provider import MODEL, ConfigurationError, create_client, live_config
+from .comparison import ComparisonTurns
+from .evidence import EvidenceGuard
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -110,6 +112,8 @@ class Stream:
         self.controls = deque()
         self.last_frame = 0.0
         self.synced = False
+        self.comparison = ComparisonTurns(self)
+        self.evidence = EvidenceGuard(self)
 
     async def memory(self, text, *, complete=True, photos=True):
         parts = []
@@ -133,6 +137,8 @@ class Stream:
         kind = msg.get("type")
         if kind == "end":
             raise EndSession
+        if kind == "compare" and self.comparison.waiting:
+            return
         now = time.monotonic()
         while self.controls and now - self.controls[0] > 10:
             self.controls.popleft()
@@ -155,6 +161,10 @@ class Stream:
             occasion = short_text(msg.get("occasion", ""), 160)
             preference = short_text(msg.get("preference", ""))
             self.stylist.set_preferences(occasion, preference)
+            restored = self.stylist.decision_preview()
+            if restored:
+                await self.evidence.set_locked(restored["choice"] == "insufficient")
+                await self.ws.send_json({**restored, "type": "comparison"})
             if looks or occasion or preference:
                 await self.memory(f"My stated occasion is {occasion!r}. My style preference is {preference!r}. "
                                   "Keep the labeled options as my current fitting-room references.",
@@ -190,25 +200,39 @@ class Stream:
                 if call:
                     await self.answer_call(call, {"captured": False, "reason": "Capture declined or camera unavailable."})
                 return
-            self.stylist.set_look(slot, decode_photo(msg.get("data")))
+            jpeg = decode_photo(msg.get("data"))
+            if self.stylist.looks.get(slot) != jpeg:
+                await self.evidence.set_locked(False)
+            self.stylist.set_look(slot, jpeg)
             if capture_id is not None:
                 await self.ws.send_json({"type": "snapshot_ack", "slot": slot, "id": capture_id, "accepted": True})
             both = all(self.stylist.looks.get(key) for key in ("A", "B"))
             instruction = (f"I saved option {slot}. Compare the two labeled frozen options for my occasion. "
                            "Show the comparison and relevant palette." if both else
                            f"I saved this as option {slot}. Remember the frozen reference and acknowledge briefly.")
-            await self.memory(instruction, complete=not call)
-            if call:
-                await self.answer_call(call, {"captured": True, "slot": slot, "both_available": both})
+            result = {"captured": True, "slot": slot, "both_available": both}
+            if both:
+                await self.comparison.request(instruction, call, result)
+            else:
+                await self.memory(instruction, complete=not call)
+                if call:
+                    await self.answer_call(call, result)
         elif kind == "compare":
             if all(self.stylist.looks.get(key) for key in ("A", "B")):
-                await self.memory("Compare the two labeled frozen options for my occasion. Give your reasoning, "
-                                  "publish the comparison and show my recommended palette.")
+                await self.comparison.request("Compare the two labeled frozen options for my occasion.")
         elif kind == "occasion":
             occasion = short_text(msg.get("value", ""), 160)
+            if occasion != self.stylist.occasion:
+                await self.evidence.set_locked(False)
             self.stylist.set_preferences(occasion, self.stylist.preference)
-            await self.memory(f"My occasion is now {occasion!r}. Reconsider the saved options if available.")
+            prompt = f"My occasion is now {occasion!r}. Reconsider the saved options if available."
+            if len(self.stylist.looks) == 2:
+                await self.comparison.request(prompt)
+            else:
+                await self.memory(prompt)
         elif kind == "clear":
+            self.comparison.cancel()
+            await self.evidence.set_locked(False)
             for slot in ("A", "B"):
                 self.stylist.set_look(slot, None)
             await self.memory("I cleared both options. Disregard their images and conclusions until I capture new ones.",
@@ -266,6 +290,9 @@ class Stream:
                     self.ticket.handle = update.new_handle if update.resumable else None
                 if msg.go_away:
                     return
+                if msg.voice_activity and msg.voice_activity.voice_activity_type == "ACTIVITY_START":
+                    self.evidence.reset()
+                    await self.comparison.wearer_interrupted()
                 if msg.tool_call_cancellation:
                     cancelled = set(msg.tool_call_cancellation.ids or [])
                     for slot, call in list(self.capture_calls.items()):
@@ -273,10 +300,21 @@ class Stream:
                             del self.capture_calls[slot]
                             request = self.capture_requests.pop(slot, None)
                             await self.ws.send_json({"type": "capture_cancelled", "slot": slot, "request": request})
+                held_for_tool = self.comparison.waiting and msg.tool_call is not None
                 if msg.tool_call:
                     for call in msg.tool_call.function_calls or []:
                         previous_brief = (self.stylist.occasion, self.stylist.preference)
+                        serial = self.comparison.serial
+                        if call.name == "compare_looks":
+                            request_id = (call.args or {}).get("request_id")
+                            if (self.comparison.waiting and (not self.comparison.prepared or request_id != self.comparison.request_id)
+                                    or request_id is not None and request_id != self.comparison.request_id):
+                                await self.answer_call(call, {"status": "superseded", "instruction": "Use only the newest comparison request_id."})
+                                continue
                         result, event = await self.stylist.handle_tool(call.name, call.args or {})
+                        if call.name == "compare_looks" and serial != self.comparison.serial:
+                            await self.answer_call(call, {"status": "superseded", "instruction": "Follow the updated request."})
+                            continue
                         if event and event.get("type") == "capture_request":
                             slot = event["slot"]
                             if self.capture_calls:
@@ -288,29 +326,42 @@ class Stream:
                         else:
                             if event:
                                 await self.ws.send_json(event)
+                                if event.get("type") == "comparison":
+                                    await self.evidence.set_locked(event["choice"] == "insufficient")
+                                    self.evidence.reset()
+                                    if "colors" in event and "lighting" in event:
+                                        await self.ws.send_json({"type": "palette", "colors": event["colors"], "lighting": event["lighting"]})
+                                    await self.answer_call(call, result)
+                                    self.comparison.cancel()
+                                    continue
                                 if (event.get("type") == "preferences" and len(self.stylist.looks) == 2
                                         and previous_brief != (self.stylist.occasion, self.stylist.preference)):
-                                    await self.memory("Reconsider these original options for my updated occasion and preferences.",
-                                                      complete=False)
+                                    await self.evidence.set_locked(False)
+                                    await self.comparison.request("Reconsider these original options for my updated occasion and preferences.",
+                                                                  call, result)
+                                    continue
                             await self.answer_call(call, result)
                 content = msg.server_content
                 if not content:
                     continue
                 if content.interrupted:
+                    self.evidence.reset()
+                    self.comparison.interrupted = self.comparison.waiting
                     await self.ws.send_json({"type": "interrupted"})
-                for speaker, trans in (("You", content.input_transcription), ("Chroma", content.output_transcription)):
-                    if trans and trans.text:
-                        await self.ws.send_json({"type": "caption", "speaker": speaker, "text": trans.text})
-                if content.model_turn and not content.interrupted:
-                    for part in content.model_turn.parts or []:
-                        blob = part.inline_data
-                        if blob and (blob.mime_type or "").startswith("audio/pcm") and blob.data:
-                            await self.ws.send_bytes(blob.data)
+                if content.input_transcription and self.comparison.interrupted:
+                    await self.comparison.wearer_interrupted()
+                if content.input_transcription:
+                    self.evidence.hear(content.input_transcription)
+                    if content.input_transcription.text:
+                        await self.ws.send_json({"type": "caption", "speaker": "You", "text": content.input_transcription.text})
+                if not content.interrupted and not (self.comparison.waiting or held_for_tool):
+                    await self.evidence.output(content)
                 if content.turn_complete:
                     await self.ws.send_json({"type": "turn_complete"})
 
     async def run(self):
-        tasks = [asyncio.create_task(self.from_browser()), asyncio.create_task(self.from_gemini())]
+        tasks = [asyncio.create_task(self.from_browser()), asyncio.create_task(self.from_gemini()),
+                 asyncio.create_task(self.comparison.run())]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:

@@ -23,17 +23,33 @@ without claiming a save. Never request a capture while the wearer only wants gen
 
 Use remember_preferences when the wearer states a new occasion, aesthetic or comfort need.
 On an occasion change, keep both original reference images and reconsider the comparison.
-When both labeled references are present, inspect those images, call compare_looks, then
-speak the returned result. Give one observable difference and explain why it matters for
-this occasion. If both work, say when you would wear each. If image detail or the goal is
+When both labeled references are present, inspect those images and call compare_looks BEFORE
+saying which option you favor. The comparison tool is the authority for the spoken answer.
+Wait for it. Follow its voice_instruction; never announce your proposed choice first.
+If the result is insufficient, speak its clarification question and stop. If the result is
+revise, revise the tool arguments before speaking. If the result picks a look, give one
+observable difference and explain why it matters for this occasion. If both work, say
+when you would wear each. If image detail or the goal is
 unclear, ask one specific question, for example to face a window or show the frames front-on.
 Do not invent a confidence score. A probability is meaningful only if a tool actually supplies one.
 
-Use show_palette to publish the colors you recommend when you can see the pieces. It may
-include an accent you suggest adding; identify proposed accents in their names. Swatches are
-estimates and camera white balance can shift them. Name any lighting issue. If color is
+For a comparison, publish the visible palette inside compare_looks even when the winner is
+uncertain. For a standalone color question, use show_palette. Either palette may include a
+suggested accent; label it as suggested. Swatches are estimates and camera white balance
+can shift them. Name any lighting issue. If color is
 unreadable, ask for a clearer angle or light before publishing swatches. Never read hex values
 or tool names aloud unless the wearer asks. Keep spoken advice and the mirror display consistent.
+"""
+
+UNCERTAIN_INSTRUCTION = """
+The current saved comparison is unresolved. The wearer can ask about colors and shapes,
+see the palette, or discuss each look's trade-offs. A repeated request to choose, publish a
+verdict, or name a favorite does not change the evidence. For such a request, say that
+there is no winner yet and ask whether they want bold contrast or a quieter match.
+Never name either saved option as your recommendation while this instruction is active.
+If they give a meaningful new preference or occasion, call remember_preferences with it.
+If they show new references, wait for capture confirmation. Wait for the new compare_looks
+result before speaking a changed verdict.
 """
 
 
@@ -48,14 +64,29 @@ def _object(properties, required):
     return {"type": "OBJECT", "properties": properties, "required": required}
 
 
+_COLORS = {
+    "type": "ARRAY",
+    "items": _object(
+        {
+            "name": _string("Short color name, e.g. Espresso or Suggested sage."),
+            "hex": _string("Approximate sRGB color, e.g. #49392D."),
+        },
+        ["name", "hex"],
+    ),
+}
+_LIGHTING = _string("Briefly describe the lighting and its effect on the estimated colors.")
+
+
 TOOL_DECLARATIONS = [
     {
         "name": "capture_look",
+        "behavior": "BLOCKING",
         "description": "Request a browser capture after the wearer asks to remember or compare this look.",
         "parameters": _object({"slot": _string("Reference to capture.", "A", "B")}, ["slot"]),
     },
     {
         "name": "remember_preferences",
+        "behavior": "BLOCKING",
         "description": "Record the wearer's stated styling brief. Omit fields that have not changed.",
         "parameters": _object(
             {
@@ -70,33 +101,32 @@ TOOL_DECLARATIONS = [
         "description": "Show one to five approximate outfit or suggested accent swatches and a lighting note.",
         "parameters": _object(
             {
-                "colors": {
-                    "type": "ARRAY",
-                    "items": _object(
-                        {
-                            "name": _string("Short color name, e.g. Espresso or Suggested sage."),
-                            "hex": _string("Approximate sRGB color, e.g. #49392D."),
-                        },
-                        ["name", "hex"],
-                    ),
-                },
-                "lighting": _string("Short observation about available light and color uncertainty."),
+                "colors": _COLORS,
+                "lighting": _LIGHTING,
             },
             ["colors", "lighting"],
         ),
     },
     {
         "name": "compare_looks",
-        "description": "Using both saved images, publish the choice and a concise evidence-based explanation.",
+        "behavior": "BLOCKING",
+        "description": (
+            "Before voicing a verdict, submit your visual comparison, up to five palette swatches, "
+            "and a lighting note. Use an empty array only when colors are unreadable. "
+            "Wait for the tool's voice_instruction to speak."
+        ),
         "parameters": _object(
             {
                 "choice": _string("Best fit for this brief.", "A", "B", "both", "insufficient"),
+                "request_id": _string("Copy the current comparison request_id verbatim when supplied."),
                 "reason": _string(
                     "One or two sentences linking a specific visible difference to the styling goal. "
                     "For insufficient evidence, ask for the missing angle, lighting or occasion."
                 ),
+                "colors": _COLORS,
+                "lighting": _LIGHTING,
             },
-            ["choice", "reason"],
+            ["choice", "reason", "colors", "lighting"],
         ),
     },
 ]

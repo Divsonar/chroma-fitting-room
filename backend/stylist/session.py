@@ -1,21 +1,27 @@
 """One WebSocket's ephemeral references, brief and styling tool dispatch."""
 
 import asyncio
+import hashlib
 import re
-from dataclasses import dataclass
+import secrets
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import decisions
+from .samples import MAX_JPEG_BYTES, observed_palette
 
 ToolResult = tuple[dict[str, Any], dict[str, Any] | None]
-MAX_JPEG_BYTES = 512 * 1024
 MIN_DECISION_CONFIDENCE = 0.70
+CLARIFICATION = "Would you prefer a bolder contrast or a quieter match?"
 
 @dataclass
 class DecisionBudget:
-    """Small counter that can survive a socket reconnect without retaining photos."""
+    """Short-lived ticket state. A keyed digest lets an identical brief reuse its score."""
 
     remaining: int = 6
+    salt: bytes = field(default_factory=lambda: secrets.token_bytes(16), repr=False)
+    last_pair: bytes | None = field(default=None, repr=False)
+    last_decision: decisions.Decision | None = None
 
 
 def _text(value: Any, limit: int, label: str, *, empty: bool = False) -> str:
@@ -27,9 +33,10 @@ def _text(value: Any, limit: int, label: str, *, empty: bool = False) -> str:
     return cleaned
 
 
-def _palette(args: dict) -> dict:
+def _palette(args: dict, *, allow_empty: bool = False) -> dict:
     colors = args.get("colors")
-    if not isinstance(colors, list) or not 1 <= len(colors) <= 5:
+    minimum = 0 if allow_empty else 1
+    if not isinstance(colors, list) or not minimum <= len(colors) <= 5:
         raise ValueError("Provide one to five swatches.")
     swatches = []
     for color in colors:
@@ -59,6 +66,9 @@ class StylistSession:
     def looks(self) -> dict[str, bytes]:
         return self._looks.copy()
 
+    def sampled_palette(self) -> dict | None:
+        return observed_palette(self._looks)
+
     def set_look(self, slot: str, jpeg: bytes | None) -> None:
         """Only call after browser confirmation, including accepted references on resume."""
         if slot not in ("A", "B"):
@@ -72,6 +82,7 @@ class StylistSession:
             return
         if jpeg is None:
             self._looks.pop(slot, None)
+            self._budget.last_pair = self._budget.last_decision = None
         else:
             self._looks[slot] = jpeg
         self._revision += 1
@@ -107,6 +118,56 @@ class StylistSession:
             return {"error": str(exc)}, None
         return {"status": "displayed"}, event
 
+    async def comparison_guidance(self) -> str:
+        """Seed the current decision before native speech or tool proposals begin."""
+        if len(self._looks) != 2:
+            return ""
+        revision = self._revision
+        score = await self._decision(revision)
+        if revision != self._revision:
+            return "The wearer changed the references or styling brief. Wait for the updated comparison."
+        action = (
+            " Call compare_looks first with a reason, proposed swatches and a lighting note. "
+            "Say nothing about a winner until its result and follow the returned voice_instruction."
+        )
+        if score is None:
+            return "Evaluate both pinned references for the current styling brief." + action
+        if score.confidence < MIN_DECISION_CONFIDENCE or score.choice == "insufficient":
+            return (
+                "The current reference evaluation is INSUFFICIENT. There is no recommendation for A or B. "
+                f"Use choice insufficient. Ask the wearer: {CLARIFICATION}"
+            ) + action
+        return f"The bounded evaluation for this styling brief selected {score.choice}. Inspect its visual basis." + action
+
+    def decision_preview(self) -> dict | None:
+        """Publish only the actual bound answer before Gemini Live explains its visual basis."""
+        if self._scored_revision != self._revision:
+            self._restore_decision()
+        score = self._score
+        if self._scored_revision != self._revision or score is None:
+            return None
+        event = {"type": "comparison_preview", "source": "Gemini Decisions", "confidence": score.confidence}
+        if score.confidence < MIN_DECISION_CONFIDENCE:
+            event.update(choice="insufficient", reason=CLARIFICATION, evaluatedChoice=score.choice)
+        elif score.choice == "insufficient":
+            event.update(choice="insufficient", reason=CLARIFICATION)
+        else:
+            event.update(choice=score.choice, reason="Chroma is preparing the visual explanation.")
+        return event
+
+    def _pair_digest(self) -> bytes:
+        digest = hashlib.blake2b(key=self._budget.salt, digest_size=24)
+        for data in (self._looks["A"], self._looks["B"], self.occasion.encode(), self.preference.encode()):
+            digest.update(len(data).to_bytes(4, "big"))
+            digest.update(data)
+        return digest.digest()
+
+    def _restore_decision(self) -> None:
+        if len(self._looks) == 2 and self._budget.last_pair is not None:
+            if self._pair_digest() == self._budget.last_pair:
+                self._score = self._budget.last_decision
+                self._scored_revision = self._revision
+
     async def _compare(self, args: dict) -> ToolResult:
         if set(self._looks) != {"A", "B"}:
             return {"error": "Both consented snapshots are needed. Ask for the missing look."}, None
@@ -114,21 +175,19 @@ class StylistSession:
         if not isinstance(choice, str) or choice not in decisions.CRITERIA:
             raise ValueError("Choose A, B, both, or insufficient.")
         reason = _text(args.get("reason"), 440, "a short visual explanation")
-        event = {"type": "comparison", "choice": choice, "reason": reason, "source": "Gemini Live"}
+        palette = _palette(args, allow_empty=True)
+        event = {
+            "type": "comparison", "choice": choice, "reason": reason, "source": "Gemini Live",
+            "colors": palette["colors"], "lighting": palette["lighting"],
+        }
         revision = self._revision
         score = await self._decision(revision)
         if self._revision != revision:
             return {"status": "changed", "instruction": "Review the updated look references and brief."}, None
         if score is not None:
             if score.confidence < MIN_DECISION_CONFIDENCE:
-                event = {
-                    "type": "comparison",
-                    "choice": "insufficient",
-                    "reason": "Could you show both looks in the same light, or say which detail matters most?",
-                    "source": "Gemini Decisions",
-                    "evaluatedChoice": score.choice,
-                    "confidence": score.confidence,
-                }
+                event.update(choice="insufficient", reason=CLARIFICATION, source="Gemini Decisions",
+                             evaluatedChoice=score.choice, confidence=score.confidence)
             elif choice == score.choice:
                 event.update(source="Gemini Decisions", confidence=score.confidence)
             elif choice != "insufficient":
@@ -141,16 +200,25 @@ class StylistSession:
                         "If it cannot be supported, use insufficient and ask a specific clarifying question."
                     ),
                 }, None
-        return {"status": "displayed", **event}, event
+        if event["choice"] == "insufficient":
+            voice = "There is no winner. Ask this clarification and stop: " + event["reason"]
+        else:
+            voice = f"Give the displayed choice ({event['choice']}) and this reason: {event['reason']}"
+        # Do not expose a rejected candidate to the voice model when asking for clarification.
+        return {"status": "displayed", "choice": event["choice"], "voice_instruction": voice}, event
 
     async def _decision(self, revision: int) -> decisions.Decision | None:
         key = decisions.configured_key()
         if not key:
             return None
         async with self._decision_lock:
+            if self._revision != revision:
+                return None
+            if self._scored_revision != revision:
+                self._restore_decision()
             if self._scored_revision == revision:
                 return self._score
-            if self._revision != revision or self._budget.remaining <= 0:
+            if self._budget.remaining <= 0:
                 return None
             self._budget.remaining -= 1
             self._score = None
@@ -162,4 +230,7 @@ class StylistSession:
                 # Provider errors may include submitted image data. Never echo or log their bodies.
                 pass
             self._scored_revision = revision
+            if self._score is not None and self._revision == revision:
+                self._budget.last_pair = self._pair_digest()
+                self._budget.last_decision = self._score
             return self._score

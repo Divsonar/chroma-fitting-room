@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager, suppress
 import hashlib
 import math
 from pathlib import Path
+import re
 import socket
 import time
 from types import SimpleNamespace
@@ -35,6 +36,7 @@ class ScriptedPeer:
         self.nonzero_audio = False
         self.responses = {}
         self.turns = []
+        self.context_updates = []
         self.reject_next = False
         self.aio = SimpleNamespace(live=self, aclose=self.aclose)
 
@@ -67,6 +69,9 @@ class ScriptedPeer:
     async def send_tool_response(self, function_responses):
         for result in function_responses:
             self.responses[result.id] = result.response
+
+    async def send_context_update(self, **updates):
+        self.context_updates.append(updates)
 
     async def send_realtime_input(self, audio=None, video=None, audio_stream_end=False):
         if audio:
@@ -170,9 +175,11 @@ async def browser_test(origin, peer, seconds, channel):
             await page.get_by_role("button", name="Capture look B", exact=True).click()
             await until(lambda: any(len(image_hashes(turn)) == 2 for turn in peer.turns))
             pair = image_hashes(peer.turns[-1])
-            await page.get_by_role("button", name="Compare", exact=True).click()
-            await until(lambda: "Compare the two" in peer.turns[-1][-1][0] and image_hashes(peer.turns[-1]) == pair)
-            peer.tool("choice", "compare_looks", choice="A", reason="Controlled comparison of the saved references.")
+            await until(lambda: "request_id:" in peer.turns[-1][-1][0] and image_hashes(peer.turns[-1]) == pair)
+            request_id = re.search(r"request_id: ([A-Za-z0-9_-]+)", peer.turns[-1][-1][0])
+            compare_args = {"request_id": request_id.group(1)} if request_id else {}
+            peer.tool("choice", "compare_looks", choice="A", reason="Controlled comparison of the saved references.",
+                      colors=[{"name": "Ochre", "hex": "#B5844C"}], lighting="Controlled room lighting.", **compare_args)
             await expect(page.get_by_text("Controlled comparison of the saved references.")).to_be_visible()
             peer.tool("palette", "show_palette", colors=[{"name": "Moss", "hex": "#48513C"}],
                       lighting="Controlled lighting estimate.")
