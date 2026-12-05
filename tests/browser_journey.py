@@ -107,6 +107,7 @@ async def permission_test(browser, origin, peer):
                 "browserContextId": target["targetInfo"]["browserContextId"],
             })
         await page.goto(origin)
+        await page.get_by_role("link", name="Enter the fitting room").first.click()
         await page.get_by_role("button", name="Start live session").click()
         await page.get_by_role("button", name="Continue to camera").click()
         await expect(page.get_by_role("alert")).to_contain_text("Allow camera and microphone")
@@ -142,7 +143,7 @@ async def browser_test(origin, peer, seconds, channel):
                   return original.apply(this,args);
                 };
               }""")
-            await page.goto(origin)
+            await page.goto(origin + "/?room=live")
             await page.get_by_role("button", name="Start live session").click()
             await expect(page.get_by_role("dialog")).to_be_visible()
             assert not peer.configs

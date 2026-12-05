@@ -2,11 +2,21 @@
 
 **Find what feels like you.** Try on two real accessories, ask a stylist what changes, and change the occasion mid-conversation. CHROMA keeps the two looks in view while you talk.
 
-[Open the live fitting room](https://chroma-fitting-room-191432811171.asia-southeast1.run.app) · [Watch the 2:19 demo (MP4)](https://github.com/Divsonar/chroma-fitting-room/releases/download/v1.0.0/chroma-demo.mp4)
+[Explore the Style Orbit](https://chroma-fitting-room-191432811171.asia-southeast1.run.app) · [Enter the live fitting room](https://chroma-fitting-room-191432811171.asia-southeast1.run.app/?room=live) · [Watch the 2:19 fitting-room demo (MP4)](https://github.com/Divsonar/chroma-fitting-room/releases/download/v1.0.0/chroma-demo.mp4)
 
 ![The recorded indoor-dinner comparison, with two saved looks, three color swatches and Gemini’s recommendation for the gold frames](docs/live-comparison.jpg)
 
 The recording uses staged camera images, a synthetic shopper voice and synthetic narration. Gemini generated the stylist’s spoken replies during the recorded Cloud Run session. At 1:24 the shopper interrupts to change the occasion from an outdoor lunch to a formal dinner. At 2:00 the mirror shows both saved looks, the dinner palette and why the stylist chose B. The edit shortens quiet pauses.
+
+## The Style Orbit
+
+![CHROMA’s pearl-blue sphere and eight fashion accessories in the desktop launch view](docs/style-orbit-desktop.jpg)
+
+The homepage is a Three.js sculpture. Eight original procedural accessories orbit a pearl-blue sphere. Scroll through the chapters to change the camera angle, or hover over an accessory on desktop to read its name and material. The motion control pauses the sculpture. A reduced-motion preference starts it at rest. Devices without usable WebGL receive a still captured from the same scene.
+
+The homepage loads its renderer separately. Its fitting-room link opens the mirror directly, where the user can review media permissions and start a Gemini session. [Mobile launch view](docs/style-orbit-mobile.jpg) · [Watch the 23-second scroll-through (MP4)](https://github.com/Divsonar/chroma-fitting-room/releases/download/v1.1.0/style-orbit.mp4)
+
+The eyewear, hats, earrings, handbag, scarf and watch are built in code from original profiles, seams, curved surfaces and hardware. Three.js is distributed under its [MIT license](frontend/public/licenses/three.txt). Visual references included [Lusion’s Oryzo AI](https://lusion.co/projects/oryzo_ai/), [Infinite Passerella](https://lusion.co/projects/infinite_passerella/), [Maxime Heckel’s optical experiments](https://blog.maximeheckel.com/posts/caustics-in-webgl/) and [Gemini at Google DeepMind](https://deepmind.google/models/gemini/).
 
 ## Try the mirror
 
@@ -115,6 +125,8 @@ These checks used the Singapore deployment on December 5, 2026. Browser tests us
 | Check | Observed result |
 | --- | --- |
 | Frontend type check and production build | Passed |
+| Homepage release `00008-yeg` | A 390×844 Edge viewport rendered the deployed sculpture at about 30 frames/s on a Radeon 780M. All five chapters and the fitting-room link worked. Forced WebGL failure showed the captured poster. A local reduced-motion check recorded identical idle frames |
+| Homepage to native fitting room | Before consent the staged Cloud Run homepage made zero media capture requests and opened zero Live sockets. After entering the room and granting access, Edge sent two JPEGs and 38,400 mic bytes and played 11 native audio buffers from `gemini-4-live` using synthetic devices |
 | Python regression tests | 23 passed |
 | Public Cloud Run | HTTPS app and health route accessible without sign-in |
 | Browser permissions on the release | Edge opened live synthetic audio and video tracks on the deployed HTTPS origin. Denying media access produced an on-screen message and opened zero relay sockets |
@@ -133,7 +145,7 @@ Run the Python suite with `python -m unittest discover -s tests`. For the contro
 
 For an independent real-provider network test, run `python -m tests.native_soak --url https://YOUR-CHROMA-SERVICE` with the project requirements installed. This uses project quota. It sends synthetic frames and paced microphone packets for 185 seconds and requires a non-silent native response to a new occasion after minute two.
 
-To record a private session on Windows, install Playwright and its FFmpeg component (`python -m playwright install ffmpeg`) and run `python -m scripts.record_demo https://YOUR-CHROMA-SERVICE`. The local recorder opens Edge, asks which tab to share and requests microphone access. Select the fitting room tab and include its audio. It mixes the wearer and the actual Gemini output, caps the take below three minutes, and writes to the Git-ignored `recordings/` directory.
+To record a private session on Windows, install Playwright and its FFmpeg component (`python -m playwright install ffmpeg`) and run `python -m scripts.record_demo "https://YOUR-CHROMA-SERVICE/?room=live"`. The local recorder opens Edge, asks which tab to share and requests microphone access. Select the fitting room tab and include its audio. It mixes the wearer and the actual Gemini output, caps the take below three minutes, and writes to the Git-ignored `recordings/` directory.
 
 ## Credits
 
