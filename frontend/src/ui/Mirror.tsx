@@ -1,7 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from 'react';
 import useMirror from '../live/useMirror';
 import useStudio from '../studio/useStudio';
-import { itemById, type Role } from '../studio/contracts';
+import { itemById, type CatalogItem, type Role } from '../studio/contracts';
+import { getFrame } from '../live/media';
+import { GarmentImport, AppearanceEditor } from './GarmentImport';
 import { Aperture, Icon } from './Icons';
 import { Pointer, RoleLine, StudioCursor, studioRoles } from './StudioRoles';
 import { Wardrobe } from './Wardrobe';
@@ -13,6 +15,7 @@ function UnavailableLayer({onTracking,onSnapshot}:LayerProps) {
   return null;
 }
 const ArLayer = lazy<ComponentType<LayerProps>>(()=>import('../ar/ArLayer').catch(()=>({default:UnavailableLayer})));
+const WearableView = lazy(()=>import('./WearableView'));
 
 const studioStudy = new URL('./assets/ar-wearer.webp', import.meta.url).href;
 const studioPalette = [
@@ -21,7 +24,7 @@ const studioPalette = [
 ];
 const prompts = [
   'Style me for a relaxed gallery opening.',
-  'Try the silver frames and a tailored jacket.',
+  'Add this shirt to my wardrobe.',
   'Actually, I’m going to a formal dinner.',
 ];
 const statusText = {
@@ -30,7 +33,7 @@ const statusText = {
   ended: 'Session ended', error: 'Session unavailable',
 };
 type Slot = 'A' | 'B';
-type ModalName = 'consent' | 'guide' | 'clear' | 'occasion' | null;
+type ModalName = 'consent' | 'guide' | 'clear' | 'occasion' | 'import' | 'inspect' | 'appearance' | null;
 
 function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -82,6 +85,10 @@ export default function Mirror() {
   const video = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const [modal, setModal] = useState<ModalName>(null);
+  const [detailId,setDetailId] = useState('');
+  const detail = itemById.get(detailId);
+  const pendingImport = useRef(false);
+  const previewed = useRef(new WeakSet<CatalogItem>());
   const [voiceCapture, setVoiceCapture] = useState(false);
   const [notice, setNotice] = useState('');
   const [promptIndex, setPromptIndex] = useState(0);
@@ -116,6 +123,25 @@ export default function Mirror() {
     return () => clearTimeout(timeout);
   }, [notice]);
 
+  useEffect(()=>{
+    void import('../ar/wardrobe3d').then(m=>m.preloadDemoWardrobe()).catch(()=>{});
+    const report=(event:Event)=>setNotice((event as CustomEvent<string>).detail || 'This model could not be displayed.');
+    window.addEventListener('chroma:ar-model-error',report);
+    return ()=>window.removeEventListener('chroma:ar-model-error',report);
+  },[]);
+  useEffect(()=>{
+    for(const item of studio.imports){
+      if(item.previewUrl || previewed.current.has(item)) continue;
+      previewed.current.add(item);
+      void import('./modelPreview').then(module=>module.renderThumbnail(item)).then(url=>{
+        if(url) studio.setImportPreview(item.id,item,url);
+      }).catch(()=>{});
+    }
+  },[studio.imports,studio.setImportPreview]);
+  useEffect(()=>{
+    if(pendingImport.current && live){pendingImport.current=false;setModal('import');}
+    if(status==='error'||status==='ended') pendingImport.current=false;
+  },[live,status]);
   function begin() {
     setVoiceCapture(false);
     setNotice('');
@@ -156,12 +182,15 @@ export default function Mirror() {
         <button onClick={() => setModal('guide')}>Session guide <Icon name="diagonal" size={13}/></button></nav>
     </div></header>
     <main id="fitting-room">
-      <div className="intro"><div><div className="eyebrow intro-label"><i/>Augmented reality fitting room</div>
+      <div className="intro"><div><div className="eyebrow intro-label"><i/>Live 3D fitting room</div>
         <h1>The styling <em>studio.</em></h1></div>
         <div className="intro-note"><Icon name="audio" size={18}/><span>Powered by <strong>Gemini Live</strong></span></div>
       </div>
       <div className="workbench">
-        <Wardrobe outfit={studio.outfit} live={live} apply={studio.applyItem} remove={studio.removeItem} adjust={studio.adjustItem} activeId={studio.activeAction?.action.itemId}/>
+        <Wardrobe outfit={studio.outfit} live={live} apply={studio.applyItem} remove={studio.removeItem} adjust={studio.adjustItem} activeId={studio.activeAction?.action.itemId}
+          imports={studio.imports} onInspect={item=>{setDetailId(item.id);setModal('inspect');}} onImport={()=>{
+            if(live)setModal('import');else {pendingImport.current=true;if(!inSession)begin();}
+          }}/>
         <div className="mirror-column">
           <div className="team-strip"><div className="team-members" aria-label="Styling roles">{party.map(role=><RoleLine key={role} role={role}/>)}</div>
             <div className="direction-tools"><button type="button" aria-label={studio.paused?'Resume agents':'Pause agents'} aria-pressed={studio.paused} onClick={studio.togglePause} disabled={!live}><Icon name={studio.paused?'play':'pause'} size={13}/>{studio.paused?'Resume':'Pause'}</button>
@@ -251,9 +280,22 @@ export default function Mirror() {
     </main>
     {studio.activeAction && !studio.paused && live && <StudioCursor key={studio.activeAction.planId+'-'+studio.activeAction.index} ticket={studio.activeAction} finish={studio.finishAction}/>}
     {notice && <p className="toast" role="status">{notice}</p>}
-    {modal === 'consent' && <Modal title="Step into the mirror." onClose={() => setModal(null)}>
+    {modal === 'import' && <Modal title="Import a garment" onClose={()=>setModal(null)}>
+      <GarmentImport live={live} cameraOn={hasVideo} capture={()=>getFrame(video.current)} photo={studio.importPhoto} model={studio.importGlb} onDone={()=>{setModal(null);setNotice('Garment added to your wardrobe.');}}/>
+    </Modal>}
+    {modal === 'inspect' && detail && <Modal title={detail.name} onClose={()=>setModal(null)}>
+      <div className="model-provenance"><Icon name="cube" size={15}/>{detail.origin==='photo'?'Photo import · fitted template':detail.origin==='glb'?'Imported 3D model':'Demo Wardrobe · original 3D model'}</div>
+      <Suspense fallback={<p role="status">Opening 3D model…</p>}><WearableView item={detail}/></Suspense>
+      <p>{detail.material} · {detail.color}{detail.origin==='photo'?' · '+detail.pattern:''}</p>
+      {detail.origin==='photo'&&live&&<button type="button" className="secondary-action" onClick={()=>setModal('appearance')}>Edit appearance</button>}
+      {live&&<button type="button" className="primary-action" onClick={()=>{studio.applyItem(detail.id);setModal(null);}}>Try on <Icon name="arrow" size={15}/></button>}
+    </Modal>}
+    {modal === 'appearance' && detail && <Modal title="Edit appearance" onClose={()=>setModal(null)}>
+      <AppearanceEditor item={detail} save={studio.editImport} onDone={()=>{setModal(null);setNotice('Garment updated.');}}/>
+    </Modal>}
+    {modal === 'consent' && <Modal title="Step into the mirror." onClose={() => {pendingImport.current=false;setModal(null);}}>
       <p>Chroma sends your microphone audio and sampled camera frames to Google’s Gemini Live so your stylist can see your outfit and speak with you. Face and shoulder tracking runs locally. Your landmarks stay on this device.</p>
-      <p>Chroma keeps looks in this session. Save keeps snapshots on this device. Starting a session shares any displayed A/B looks with Gemini. The Chroma server does not store recordings.</p>
+      <p>Garment photos you import and displayed A/B looks go to Gemini. Chroma keeps session media in memory. Imported 3D files stay in this browser. Save keeps snapshots on this device.</p>
       <label className="consent-check"><input type="checkbox" checked={voiceCapture} onChange={e => setVoiceCapture(e.target.checked)}/>
         <span><strong>Hands-free snapshots</strong>Let Chroma capture a look when I ask aloud. Otherwise, ask me to confirm each voice request.</span></label>
       <button className="primary-action" onClick={start}><Icon name="camera"/>Continue to camera &amp; mic <Icon name="arrow"/></button>
@@ -261,6 +303,7 @@ export default function Mirror() {
     {modal === 'guide' && <Modal title="Session guide" onClose={() => setModal(null)}>
       <dl className="guide"><dt>Frame your face and shoulders</dt><dd>Start a live session and allow the camera and microphone. Face the camera in even light. Step back until both shoulders are visible to try tops and jackets.</dd>
       <dt>Direct your styling team</dt><dd>Try “Ask Hue and Form to dress me for a gallery opening.” Their labeled cursors carry wardrobe pieces to your mirror. Ask Muse to change a piece, or pause the team and adjust its fit yourself. Undo restores the previous look.</dd>
+      <dt>Bring your own garment</dt><dd>Hold one garment in view and say “Add this shirt to my wardrobe.” Or use Import garment for a photo or a compatible GLB. Photo imports borrow the shape of a prebuilt model. Turn or raise your arms to see the fitted preview move.</dd>
       <dt>Keep two looks</dt><dd>Say “Remember this as option A,” change your outfit, then capture B. You can also tap the look slots. Ask which suits your occasion, interrupt to change the brief, and use Save to keep the snapshots on this device.</dd></dl>
       <button className="primary-action" onClick={() => setModal(null)}>Back to fitting room <Icon name="arrow"/></button>
     </Modal>}

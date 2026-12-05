@@ -1,6 +1,9 @@
 import type { ReactNode } from 'react';
 
 const paths: Record<string, ReactNode> = {
+  cube:<><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/></>,
+  upload:<><path d="M12 16V3m-5 5 5-5 5 5M4 16v4h16v-4"/></>,
+  download:<><path d="M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4"/></>,
   pause:<><path d="M8 5v14M16 5v14" strokeWidth="3.5"/></>,
   play:<path d="m7 4 13 8-13 8z"/>,
   undo:<path d="m8 5-5 5 5 5m-4-5h10a6 6 0 0 1 6 6v2"/>,

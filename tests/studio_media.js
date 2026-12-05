@@ -2,6 +2,7 @@
 (() => {
   const q = window.studioProbe = {
     captures: [], requests: [], comparisons: [], plans: [], acks: [], notices: [], states: [], cursors: {}, resyncs: [],
+    imports: [], registrations: [], importErrors: [],
     sentFrames: [], inputBytes: 0, nativeBytes: 0, peak: 0, scheduled: 0, stopped: 0,
     interruptions: 0, ready: 0, sockets: 0, permissionCalls: 0, captions: [], blank: false,
   };
@@ -19,6 +20,8 @@
           if (m.type === "interrupted") q.interruptions++;
           if (m.type === "studio_plan") q.plans.push(m);
           if (m.type === "studio_notice") q.notices.push(m.message);
+          if (m.type === "wardrobe_item") q.imports.push(m.item);
+          if (m.type === "wardrobe_error") q.importErrors.push(m.message);
           if (m.type === "comparison") q.comparisons.push({source:m.source,choice:m.choice,confidence:m.confidence});
         } else if (data instanceof ArrayBuffer) {
           q.nativeBytes += data.byteLength; q.lastOutput = time();
@@ -32,8 +35,9 @@
         const m = JSON.parse(data);
         if (m.type === "studio_state") q.states.push({revision:m.revision,tracking:m.tracking,paused:m.paused});
         if (m.type === "studio_ack") q.acks.push({id:m.id,accepted:m.accepted,reason:m.reason});
+        if (m.type === "wardrobe_register") q.registrations.push(Object.keys(m.item).sort());
         if (m.type === "snapshot" && m.data) q.captures.push({slot:m.slot,mode:m.mode,items:m.itemIds,voice:m.voice,time:time(),id:m.id});
-        if (m.type === "sync") q.resyncs.push({items:Object.values(m.studio?.outfit || {}).map(x=>x.itemId),modes:m.lookModes});
+        if (m.type === "sync") q.resyncs.push({items:Object.values(m.studio?.outfit || {}).map(x=>x.itemId),modes:m.lookModes,wardrobe:(m.wardrobe||[]).map(i=>i.id)});
       } else if (data instanceof ArrayBuffer) {
         const kind = new Uint8Array(data,0,1)[0];
         if (kind === 1) q.inputBytes += data.byteLength - 1;

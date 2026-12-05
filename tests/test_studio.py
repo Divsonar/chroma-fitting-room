@@ -42,7 +42,7 @@ class StudioProtocol(unittest.IsolatedAsyncioTestCase):
     def test_only_opted_in_clients_receive_tool_declarations(self):
         configs = [live_config(), live_config(studio=True)]
         legacy, studio = [{f.name for f in c.tools[0].function_declarations} for c in configs]
-        self.assertEqual(studio - legacy, {"consult_studio_team", "edit_studio"})
+        self.assertEqual(studio - legacy, {"consult_studio_team", "edit_studio", "import_garment"})
         self.assertNotIn("Muse", configs[0].system_instruction)
 
     async def test_uncertainty_lock_keeps_the_native_studio_instruction(self):

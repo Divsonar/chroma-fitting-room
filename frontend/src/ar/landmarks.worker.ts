@@ -27,17 +27,20 @@ self.onmessage=async (event: MessageEvent<{type:'init'}|{type:'frame';image:Imag
         outputFaceBlendshapes:false,outputFacialTransformationMatrixes:false,minFaceDetectionConfidence:.49});
       pose=await PoseLandmarker.createFromOptions(files('pose'),{...settings,baseOptions:base('pose_landmarker_lite.task'),
         numPoses:1,outputSegmentationMasks:false,minPoseDetectionConfidence:.48});
-      self.postMessage({type:'ready'});
+      const edges=FaceLandmarker.FACE_LANDMARKS_TESSELATION;
+      const faces:number[]=[];
+      for(let i=0;i+2<edges.length;i+=3)faces.push(edges[i].start,edges[i].end,edges[i+1].end);
+      self.postMessage({type:'ready',triangles:new Uint16Array(faces)});
     } catch { face?.close();pose?.close();self.postMessage({type:'unavailable'}); }
     return;
   }
   const {image,time}=message;
   try{
     const ratio=image.height/image.width;
-    if(time-lastPose>=160){
+    if(time-lastPose>=105){
       const p=pose?.detectForVideo(image,time);
       const joints=p?.landmarks[0];
-      torso=torsoAnchor(joints,ratio);
+      torso=torsoAnchor(joints,ratio,p?.worldLandmarks[0]);
       const nose=joints?.[0];
       headRegion=null;
       if(torso && nose && (nose.visibility??0)>.58){

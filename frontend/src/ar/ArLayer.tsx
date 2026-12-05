@@ -1,36 +1,16 @@
 import {useEffect, useRef, type RefObject} from 'react';
-import type {StudioOutfit, StudioSlot, TrackingInfo} from '../studio/contracts';
-import {assetUrl} from './art';
-import {type Anchor, type FrameAnchors, emptyAnchors} from './landmarks';
+import type {StudioOutfit, TrackingInfo} from '../studio/contracts';
+import {DressingScene,visibility,type Tracked} from './dressingScene';
+import {type XYZ, type FrameAnchors, emptyAnchors} from './landmarks';
 
 type Props = {
   video: RefObject<HTMLVideoElement|null>; active:boolean; mirrored:boolean; outfit:StudioOutfit;
   onTracking:(info:TrackingInfo)=>void; onSnapshot:(take:(()=>string|null)|null)=>void;
 };
-type Timed = {pose:Anchor; seen:number; lost?:number};
-type Tracked = Partial<Record<keyof FrameAnchors,Timed>>;
-const paintOrder: StudioSlot[]=['top','jacket','hat','eyewear'];
-const anchorFor = {eyewear:'face',hat:'head',top:'torso',jacket:'torso'} as const;
-const clamp = (v:number,low:number,high:number) => Math.max(low,Math.min(high,v));
-const noTrack = {face:false,torso:false} as const;
-const images = new Map<string,HTMLCanvasElement|null>();
-function artwork(id:string) {
-  if(!images.has(id)){
-    const src=assetUrl(id);
-    if(!src)return;
-    images.set(id,null);
-    const image=new Image();
-    image.onload=()=>{
-      // SVG is shared with the wardrobe thumbnails. Rasterize it once for the
-      // per-frame torso mesh, especially on CPU-backed mobile canvases.
-      const raster=document.createElement('canvas');
-      raster.width=image.naturalWidth*2;raster.height=image.naturalHeight*2;
-      const ctx=raster.getContext('2d');
-      if(ctx){ctx.drawImage(image,0,0,raster.width,raster.height);images.set(id,raster);}
-    };
-    image.src=src;
-  }
-  return images.get(id);
+const clamp=(v:number,low:number,high:number)=>Math.max(low,Math.min(high,v));
+const noTrack={face:false,torso:false} as const;
+function blend(a:XYZ,b:XYZ,t:number):XYZ{
+  return [a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t];
 }
 function updateAnchors(previous: Tracked, observed:FrameAnchors, time:number) {
   for (const key of ['face','head','torso'] as const) {
@@ -39,43 +19,23 @@ function updateAnchors(previous: Tracked, observed:FrameAnchors, time:number) {
     if(old && time-old.seen<440) {
       const speed=clamp((time-old.seen)/145,.38,1);
       const pose={...fresh};
-      for(const prop of ['x','y','width','angle','yaw'] as const)
-        pose[prop]=old.pose[prop]+(fresh[prop]-old.pose[prop])*speed;
-      for(const prop of ['length','hipShift','hipRatio'] as const) {
-        const prior=old.pose[prop],next=fresh[prop];
-        if(prior!==undefined && next!==undefined)pose[prop]=prior+(next-prior)*speed;
+      for(const prop of ['x','y','width'] as const)pose[prop]=old.pose[prop]+(fresh[prop]-old.pose[prop])*speed;
+      pose.axes={right:blend(old.pose.axes.right,fresh.axes.right,speed),up:blend(old.pose.axes.up,fresh.axes.up,speed)};
+      if(fresh.length && old.pose.length)pose.length=old.pose.length+(fresh.length-old.pose.length)*speed;
+      if(fresh.hipRatio && old.pose.hipRatio)pose.hipRatio=old.pose.hipRatio+(fresh.hipRatio-old.pose.hipRatio)*speed;
+      if(fresh.arms && old.pose.arms){
+        pose.arms={...fresh.arms};
+        for(const side of ['L','R'] as const){
+          const a=fresh.arms[side],b=old.pose.arms[side];
+          pose.arms[side]={...a,
+            upper:a.upperVisible&&b.upperVisible?blend(b.upper,a.upper,speed):a.upper,
+            lower:a.lowerVisible&&b.lowerVisible?blend(b.lower,a.lower,speed):a.lower};
+        }
       }
       previous[key]={pose,seen:time};
     }else previous[key]={pose:fresh,seen:time};
   }
 }
-function visibility(t:Timed|undefined,now:number){
-  if(!t)return 0;
-  return clamp(1-(now-(t.lost??t.seen+600))/250,0,1);
-}
-
-// A soft horizontal mesh follows the pelvis independently of the shoulder
-// line. Sheared bands preserve seams while redistributing width through the
-// torso. A cropped-out hip falls back to a straight garment silhouette.
-function drawGarment(ctx:CanvasRenderingContext2D, art:HTMLCanvasElement,
-  width:number,height:number,pose:Anchor,mirrored:boolean,span:number) {
-  const hip=(pose.hipShift??0)*span*(mirrored?-1:1);
-  const hem=clamp(1+((pose.hipRatio??.78)-.78)*.78,.78,1.25);
-  const warp=(v:number)=>{const t=clamp((v-.16)/.73,0,1);return t*t*(3-2*t);};
-  const rows=18;
-  const strip=height/rows, source=art.height/rows;
-  for(let i=0;i<rows;i++){
-    const a=warp(i/rows),b=warp((i+1)/rows);
-    const shear=(b-a)*hip/strip;
-    const localWidth=width*(1+(hem-1)*(a+b)/2);
-    const y=height*(i/rows-.19);
-    ctx.save();
-    ctx.transform(1,0,shear,1,a*hip-shear*y,0);
-    ctx.drawImage(art,0,i*source,art.width,source,-localWidth/2,y,localWidth,strip+.32);
-    ctx.restore();
-  }
-}
-
 export default function ArLayer(props:Props) {
   const canvasRef=useRef<HTMLCanvasElement>(null);
   const current=useRef(props);
@@ -89,24 +49,27 @@ export default function ArLayer(props:Props) {
       current.current.onSnapshot(null);
       return;
     }
-    const layer=canvas.getContext('2d');
-    if(!layer){current.current.onTracking({...noTrack,status:'unavailable'});return;}
+    let scene:DressingScene;
+    try{scene=new DressingScene(canvas);}
+    catch{current.current.onTracking({...noTrack,status:'unavailable'});current.current.onSnapshot(null);return;}
     let closed=false, raf=0, inFlight=false, ready=false, failed=false;
     let lastInput=-Infinity,lastMediaTime=-1,lastPaint=-Infinity,inFlightAt=0;
     let reported='',lastSource:MediaStream|MediaSource|Blob|null=null;
     let tracks:Tracked={};
+    let surface:Float32Array|undefined;
     const capture=document.createElement('canvas');
     const captureCtx=capture.getContext('2d',{alpha:false});
     let worker:Worker|undefined;
+    const lost=(e:Event)=>{e.preventDefault();if(!closed)unsupported();};
+    canvas.addEventListener('webglcontextlost',lost);
     let cssWidth=1,cssHeight=1,contain=false;
     let sourceVersion=0,sentVersion=0;
     function size(){
       const rect=canvas!.getBoundingClientRect();
       cssWidth=Math.max(1,rect.width);cssHeight=Math.max(1,rect.height);
       contain=video.current ? getComputedStyle(video.current).objectFit==='contain':false;
-      const dpr=Math.min(devicePixelRatio||1,1.6,1100/Math.max(cssWidth,cssHeight));
-      canvas!.width=Math.max(1,Math.round(cssWidth*dpr));
-      canvas!.height=Math.max(1,Math.round(cssHeight*dpr));
+      const dpr=Math.min(devicePixelRatio||1,1.35,920/Math.max(cssWidth,cssHeight));
+      scene.resize(Math.max(1,Math.round(cssWidth*dpr)),Math.max(1,Math.round(cssHeight*dpr)));
     }
     function placement(v:HTMLVideoElement,w:number,h:number) {
       const scale=(contain?Math.min:Math.max)(w/v.videoWidth,h/v.videoHeight);
@@ -121,59 +84,28 @@ export default function ArLayer(props:Props) {
       }
     }
     function unsupported(){
-      ready=false;failed=true;inFlight=false;tracks={};
+      ready=false;failed=true;inFlight=false;tracks={};surface=undefined;
+      if(!closed){scene.clear();for(const k of ['faceX','faceY','hatX','hatY','torsoX','torsoY'])delete canvas!.dataset[k];}
       worker?.terminate();worker=undefined;
       status('unavailable');
     }
-    function drawItems(ctx:CanvasRenderingContext2D,w:number,h:number,v:HTMLVideoElement,now:number,metadata:boolean){
-      const {iw,ih,ox,oy}=placement(v,w,h);
-      const mirrored=current.current.mirrored;
-      const screen=(p:Anchor)=>({x:ox+(mirrored?1-p.x:p.x)*iw,y:oy+p.y*ih,span:p.width*iw});
-      if(metadata){
-        for(const k of ['face','head','torso'] as const){
-          const key=k==='head'?'hat':k;
-          const t=tracks[k];
-          if(t && visibility(t,now)>.18){
-            const p=screen(t.pose);
-            canvas!.dataset[key+'X']=String(clamp(p.x/w,0,1));
-            canvas!.dataset[key+'Y']=String(clamp(p.y/h+(k==='torso'?p.span*.22/h:0),0,1));
-          }else{delete canvas!.dataset[key+'X'];delete canvas!.dataset[key+'Y'];}
-        }
+    function draw(v:HTMLVideoElement,now:number){
+      const w=canvas!.width,h=canvas!.height;
+      const place=placement(v,w,h),mirrored=current.current.mirrored;
+      for(const k of ['face','head','torso'] as const){
+        const key=k==='head'?'hat':k,t=tracks[k];
+        if(t && visibility(t,now)>.18){
+          const p=t.pose;
+          canvas!.dataset[key+'X']=String(clamp((place.ox+(mirrored?1-p.x:p.x)*place.iw)/w,0,1));
+          canvas!.dataset[key+'Y']=String(clamp((place.oy+p.y*place.ih+(k==='torso'?p.width*place.iw*.22:0))/h,0,1));
+        }else{delete canvas!.dataset[key+'X'];delete canvas!.dataset[key+'Y'];}
       }
-      let count=0;
-      for(const slot of paintOrder) {
-        const item=current.current.outfit[slot];
-        if(!item)continue;
-        const t=tracks[anchorFor[slot]];
-        const art=artwork(item.itemId);
-        if(!t || !art)continue;
-        const opacity=visibility(t,now);
-        if(!opacity)continue;
-        const {pose}=t,{x,y,span}=screen(pose),manual=item.transform;
-        const torso=slot==='top'||slot==='jacket';
-        const factor=torso?(slot==='jacket'?1.69:1.60):slot==='hat'?1.16:1.07;
-        const sw=span*factor*manual.scale;
-        const sh=torso && pose.length
-          ? (pose.length*iw*1.16+span*.20)*manual.scale
-          : sw*art.height/art.width;
-        const angle=(mirrored?-pose.angle:pose.angle)+manual.rotation*Math.PI/180;
-        const facing=(mirrored?-1:1)*pose.yaw;
-        const pivotY=slot==='eyewear'?.44:slot==='hat'?.74:.19;
-        ctx.save();ctx.globalAlpha=opacity;
-        ctx.translate(x+manual.x*span,y+manual.y*span);
-        ctx.rotate(angle);
-        if(torso)drawGarment(ctx,art,sw,sh,pose,mirrored,span*manual.scale);
-        else{
-          ctx.transform(1-Math.abs(facing)*.12,0,facing*.09,1,0,0);
-          ctx.drawImage(art,-sw*.5,-sh*pivotY,sw,sh);
-        }
-        ctx.restore();count++;
-      }
-      return count;
+      return scene.draw(current.current.outfit,tracks,surface,place,mirrored,now);
     }
     function take() {
       const v=video.current;
       if(closed || !v || v.readyState<2 || !v.videoWidth || !v.videoHeight)return null;
+      if(failed || draw(v,performance.now())<Object.keys(current.current.outfit).length)return null;
       const output=document.createElement('canvas');
       const ctx=output.getContext('2d',{alpha:false});
       if(!ctx)return null;
@@ -187,7 +119,7 @@ export default function ArLayer(props:Props) {
         ctx.save();
         if(current.current.mirrored){ctx.translate(w,0);ctx.scale(-1,1);}
         ctx.drawImage(v,ox,oy,iw,ih);ctx.restore();
-        if(drawItems(ctx,w,h,v,performance.now(),false)<Object.keys(current.current.outfit).length) return null;
+        ctx.drawImage(canvas!,0,0,w,h);
         const url=output.toDataURL('image/jpeg',.82);
         if(url.length<210_000)return url;
       }
@@ -200,7 +132,7 @@ export default function ArLayer(props:Props) {
       const v=video.current;
       if(!v || v.readyState<2 || !v.videoWidth || !v.videoHeight){
         if(tracks.face || tracks.head || tracks.torso){
-          tracks={};layer!.clearRect(0,0,canvas!.width,canvas!.height);
+          tracks={};surface=undefined;scene.clear();
           for(const k of ['faceX','faceY','hatX','hatY','torsoX','torsoY'])delete canvas!.dataset[k];
           if(ready)status('ready');
         }
@@ -208,9 +140,10 @@ export default function ArLayer(props:Props) {
       }
       if(v.srcObject!==lastSource){tracks={};sourceVersion++;lastSource=v.srcObject;lastMediaTime=-1;}
       if(now-lastPaint>=30){
-        const w=canvas!.width,h=canvas!.height;
-        layer!.clearRect(0,0,w,h);
-        drawItems(layer!,w,h,v,now,true);
+        if(!failed){
+          try{draw(v,now);}
+          catch{unsupported();}
+        }
         if(ready)status('ready',visibility(tracks.face,now)>.4,visibility(tracks.torso,now)>.4);
         lastPaint=now;
       }
@@ -236,11 +169,15 @@ export default function ArLayer(props:Props) {
     try{
       if(!captureCtx || typeof createImageBitmap==='undefined' || typeof OffscreenCanvas==='undefined')throw new Error();
       worker=new Worker(new URL('./landmarks.worker.ts',import.meta.url),{type:'module'});
-      worker.onmessage=(event:MessageEvent<{type:string;anchors?:FrameAnchors}>)=>{
+      worker.onmessage=(event:MessageEvent<{type:string;anchors?:FrameAnchors;triangles?:Uint16Array}>)=>{
         if(closed)return;
-        if(event.data.type==='ready'){clearTimeout(bootTimeout);ready=true;status('ready');}
+        if(event.data.type==='ready'){clearTimeout(bootTimeout);if(event.data.triangles)scene.triangles(event.data.triangles);ready=true;status('ready');}
         else if(event.data.type==='anchors'){
-          if(sentVersion===sourceVersion)updateAnchors(tracks,event.data.anchors??emptyAnchors(),performance.now());
+          if(sentVersion===sourceVersion){
+            const result=event.data.anchors??emptyAnchors();
+            updateAnchors(tracks,result,performance.now());
+            if(result.surface)surface=result.surface;
+          }
           inFlight=false;
         }else unsupported();
       };
@@ -250,7 +187,7 @@ export default function ArLayer(props:Props) {
     raf=requestAnimationFrame(tick);
     return ()=>{
       closed=true;clearTimeout(bootTimeout);observer.disconnect();document.removeEventListener('fullscreenchange',size);
-      worker?.terminate();cancelAnimationFrame(raf);layer.clearRect(0,0,canvas.width,canvas.height);
+      worker?.terminate();cancelAnimationFrame(raf);canvas.removeEventListener('webglcontextlost',lost);scene.dispose();
       for(const k of ['faceX','faceY','hatX','hatY','torsoX','torsoY'])delete canvas.dataset[k];
       current.current.onSnapshot(null);
     };

@@ -1,6 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { itemById, type Role, type StudioAction } from '../studio/contracts';
-import { assetUrl } from '../ar/art';
+import { itemById, thumbnail, type Role, type StudioAction } from '../studio/contracts';
 
 export const studioRoles = {
   hue: { name: 'Hue', practice: 'Color', color: '#206f70' },
@@ -90,7 +89,7 @@ export function StudioCursor({ticket,finish}:{ticket:Ticket; finish:(id:string,i
   const role = studioRoles[action.role];
   return <div ref={ref} className="studio-cursor" data-action-cursor={action.role} data-action-item={action.itemId}
     data-action-kind={action.kind} aria-hidden="true" style={{color:role.color}}>
-    {(action.kind==='apply'||action.kind==='remove') && action.itemId && <img className="carried-item" src={assetUrl(action.itemId)} alt=""/>}
+    {(action.kind==='apply'||action.kind==='remove') && action.itemId && itemById.has(action.itemId) && <img className="carried-item" src={thumbnail(itemById.get(action.itemId)!)} alt=""/>}
     <Pointer size={28}/><span style={{background:role.color}}>{role.name}</span>
   </div>;
 }

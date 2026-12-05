@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
-import { assetUrl } from '../ar/art';
-import { catalog, itemById, type StudioOutfit, type StudioSlot, type Transform } from '../studio/contracts';
+import { useEffect, useRef, useState } from 'react';
+import { catalog, itemById, thumbnail, type CatalogItem, type StudioOutfit, type StudioSlot, type Transform } from '../studio/contracts';
 import { Icon } from './Icons';
 
 const filters = ['All','Frames','Hats','Clothing'] as const;
@@ -15,11 +14,17 @@ const dimensions: {key:keyof Transform; label:string; min:number; max:number; st
 type Props = {
   outfit:StudioOutfit; live:boolean; activeId?:string; apply:(id:string)=>void;
   remove:(id:string)=>void; adjust:(id:string,patch:Partial<Transform>)=>void;
+  imports:CatalogItem[]; onImport:()=>void; onInspect:(item:CatalogItem)=>void;
 };
 
-export function Wardrobe({outfit,live,activeId,apply,remove,adjust}:Props) {
+export function Wardrobe({outfit,live,activeId,apply,remove,adjust,imports,onImport,onInspect}:Props) {
   const [filter,setFilter]=useState<typeof filters[number]>('All');
   const [editing,setEditing]=useState('');
+  const importCount=useRef(imports.length);
+  useEffect(()=>{
+    if(imports.length>importCount.current)setFilter('All');
+    importCount.current=imports.length;
+  },[imports.length]);
   const worn=Object.values(outfit);
   const selected=worn.find(e=>e.itemId===editing) || worn.at(-1);
   useEffect(() => {
@@ -28,17 +33,19 @@ export function Wardrobe({outfit,live,activeId,apply,remove,adjust}:Props) {
     if(active && outfit[active.slot]?.itemId===active.id) setEditing(active.id);
   },[activeId,filter,outfit]);
   return <aside className="wardrobe-rail" aria-label="Virtual wardrobe">
-    <div className="rail-title"><div className="eyebrow"><Icon name="stack" size={13}/>Virtual collection</div><h2>Wardrobe</h2></div>
+    <div className="rail-title"><div className="eyebrow"><Icon name="cube" size={13}/>Prebuilt 3D collection</div><h2>Demo Wardrobe</h2></div>
+    <button className="wardrobe-import" type="button" onClick={onImport}><Icon name="plus" size={16}/>Import garment</button>
     <div className="wardrobe-tabs" aria-label="Filter wardrobe">{filters.map(k=><button key={k} type="button" aria-pressed={filter===k} onClick={()=>setFilter(k)}>{k}</button>)}</div>
-    <div className="wardrobe-grid">{catalog.filter(a=>filter==='All'||group[a.slot]===filter||a.id===activeId).map(item=>{
+    <div className="wardrobe-grid">{[...imports.slice().reverse(),...catalog].filter(a=>filter==='All'||group[a.slot]===filter||a.id===activeId).map(item=>{
       const applied=outfit[item.slot]?.itemId===item.id;
-      return <button type="button" className={'wardrobe-tile'+(applied?' is-worn':'')+(activeId===item.id?' is-selected':'')}
-        key={item.id} data-wardrobe-id={item.id} aria-pressed={applied} aria-label={(applied?'Adjust ':'Try ')+item.name}
-        title={item.name+' · '+item.material+(live?'':' · Start a live session to try on')} disabled={!live}
-        onClick={()=>{setEditing(item.id);if(!applied)apply(item.id);else document.getElementById('studio-fit')?.scrollIntoView({block:'nearest'});}}>
-        <span className="tile-image"><img src={assetUrl(item.id)} alt=""/>{applied && <span className="tile-check" aria-hidden="true">✓</span>}</span>
-        <span className="tile-name">{item.name}</span><small><i style={{background:item.hex}}/>{item.color}</small>
-      </button>;
+      return <div className="piece-entry" key={item.id} data-item-origin={item.origin||'prebuilt'}><button type="button" className={'wardrobe-tile'+(applied?' is-worn':'')+(activeId===item.id?' is-selected':'')}
+        data-wardrobe-id={item.id} aria-pressed={applied} aria-label={(live?(applied?'Adjust ':'Try '):'Inspect ')+item.name}
+        title={item.name+' · '+item.material}
+        onClick={()=>{if(!live){onInspect(item);return;}setEditing(item.id);if(!applied)apply(item.id);else document.getElementById('studio-fit')?.scrollIntoView({block:'nearest'});}}>
+        <span className="tile-image"><img src={thumbnail(item)} alt=""/>{applied && <span className="tile-check" aria-hidden="true">✓</span>}</span>
+        <span className="tile-name">{item.name}</span><small>{item.origin==='glb'&&item.color==='Original'?'Embedded material':<><i style={{background:item.hex}}/>{item.color}</>}</small>
+        {item.origin&&<small className="import-origin">{item.origin==='glb'?'GLB import':'Photo import'}</small>}
+      </button><button type="button" className="piece-inspect" aria-label={'View '+item.name+' in 3D'} title="View in 3D" onClick={()=>onInspect(item)}><Icon name="cube" size={14}/></button></div>;
     })}</div>
     {worn.length>0 && <section className="fit-controls" id="studio-fit"><div className="section-eyebrow"><span className="eyebrow"><Icon name="edit" size={13}/>Adjust fit</span><span className="count">{worn.length} worn</span></div>
       <label className="visually-hidden" htmlFor="worn-item">Worn item to adjust</label>

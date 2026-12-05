@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from . import decisions, studio_roles
 from .studio import CATALOG, DEFAULT_TRANSFORM, actions, anchor, short, studio_state
+from .wardrobe import facts
 
 
 @dataclass
@@ -26,18 +27,18 @@ class PendingPlan:
     anchors: set
 
     @classmethod
-    def create(cls, state, batch):
+    def create(cls, state, batch, catalog=CATALOG):
         outfit, anchors = state["outfit"].copy(), set()
         for action in batch:
             kind = action["kind"]
             if kind not in ("apply", "remove", "adjust"):
                 continue
             item = action["itemId"]
-            slot = CATALOG[item]["slot"]
+            slot = catalog[item]["slot"]
             if kind == "remove":
                 outfit.pop(slot, None)
                 continue
-            anchors.add(anchor(item))
+            anchors.add(anchor(item, catalog))
             current = outfit.get(slot, {})
             preset = current.get("transform", DEFAULT_TRANSFORM) if current.get("itemId") == item else DEFAULT_TRANSFORM
             outfit[slot] = {"itemId": item, "transform": action.get("transform", preset)}
@@ -57,6 +58,8 @@ class StudioBridge:
         self.tool_id = None
         self.active_call = None
         self.requested_brief = None
+        self.wardrobe = stream.ticket.wardrobe
+        self.catalog = self.wardrobe.catalog
 
     def observe(self, jpeg):
         if self.state is not None and not self.state["paused"]:
@@ -69,17 +72,19 @@ class StudioBridge:
         # studio_state admits only fixed catalog/slot IDs, booleans, a revision
         # and finite bounded edit transforms. Never put wearer text, model
         # rationales or captions into an instruction-level context update.
-        facts = studio_state(self.state) if self.state is not None else {}
+        record = studio_state(self.state, self.catalog) if self.state is not None else {}
+        if self.wardrobe.imported:
+            record["wardrobe"] = [facts(item) for item in self.wardrobe.imported]
         if camera_on is not None:
-            facts["cameraEnabled"] = camera_on
+            record["cameraEnabled"] = camera_on
             if not camera_on:
-                facts["tracking"] = {"face": False, "torso": False}
-        if not facts:
+                record["tracking"] = {"face": False, "torso": False}
+        if not record:
             return ""
-        return "\nApplication-reported studio state: " + json.dumps(facts, separators=(",", ":"), sort_keys=True)
+        return "\nApplication-reported studio state: " + json.dumps(record, separators=(",", ":"), sort_keys=True)
 
     async def update(self, raw):
-        state = studio_state(raw)
+        state = studio_state(raw, self.catalog)
         now = time.monotonic()
         while self.state_times and now - self.state_times[0] >= 10:
             self.state_times.popleft()
@@ -95,6 +100,7 @@ class StudioBridge:
             if state == previous:
                 return
         self.state = state
+        self.stream.imports.tracking_changed(state)
         if state["paused"]:
             self.forget_frame()
         if self.pending:
@@ -149,7 +155,7 @@ class StudioBridge:
             if self.active_call:
                 await self.stream.answer_call(self.active_call, {"status": "superseded", "instruction": "Follow the wearer's newer objective."})
 
-    async def start(self, brief, call=None, edit=None):
+    async def start(self, brief, call=None, edit=None, featured=None):
         if self.state is None or self.state["paused"]:
             reason = "Resume the studio before requesting a virtual outfit change."
         elif self.task and not self.task.done():
@@ -170,17 +176,17 @@ class StudioBridge:
         self.tool_id = call.id if call else None
         self.active_call = call
         self.requested_brief = brief
-        self.task = asyncio.create_task(self._work(self.state, brief, call, edit))
+        self.task = asyncio.create_task(self._work(self.state, brief, call, edit, featured, self.wardrobe.version))
         # Relay disconnects can precede this task completing its final send.
         self.task.add_done_callback(lambda task: None if task.cancelled() else task.exception())
 
-    async def _work(self, initial, brief, call, edit):
+    async def _work(self, initial, brief, call, edit, featured, wardrobe_version):
         missing = []
         try:
             if edit is not None:
                 if not isinstance(edit, dict) or type(edit.get("base")) is not int or edit["base"] != initial["revision"]:
                     raise ValueError(f"The outfit changed. Use revision {initial['revision']} and review its current state.")
-                batch = [{**v, "source": "Gemini Live"} for v in actions(edit.get("actions"), initial, "muse")]
+                batch = [{**v, "source": "Gemini Live"} for v in actions(edit.get("actions"), initial, "muse", self.catalog)]
             else:
                 brief = short(brief, 300)
                 key = decisions.configured_key()
@@ -188,10 +194,10 @@ class StudioBridge:
                     self.budget.consultations -= 1
                     jpeg = self.last_frame if time.monotonic() - self.frame_time <= 3.5 else None
                     batch, missing = await studio_roles.consult(key, initial, brief, self.stream.stylist.occasion,
-                                                               self.stream.stylist.preference, jpeg)
+                                                               self.stream.stylist.preference, jpeg, self.catalog.copy(), featured)
                 else:
                     batch, missing = [], ["hue", "form"]
-            if self.state["revision"] != initial["revision"] or self.state["paused"]:
+            if self.state["revision"] != initial["revision"] or self.state["paused"] or self.wardrobe.version != wardrobe_version:
                 raise ValueError("The wearer edited or paused the studio. Keep the newer outfit.")
             if not batch:
                 await self.notice("The specialist choices are unavailable. Muse can propose a catalog look.")
@@ -204,10 +210,10 @@ class StudioBridge:
             if edit is None:
                 for action in batch:
                     raw = {k: v for k, v in action.items() if k not in {"source", "role", "confidence"}}
-                    actions([raw], self.state, action["role"])
+                    actions([raw], self.state, action["role"], self.catalog)
             else:
-                actions(edit["actions"], self.state, "muse")
-            plan = self.pending = PendingPlan.create(initial, batch)
+                actions(edit["actions"], self.state, "muse", self.catalog)
+            plan = self.pending = PendingPlan.create(initial, batch, self.catalog)
             try:
                 await self.stream.ws.send_json({"type": "studio_plan", "id": plan.id, "base": plan.base, "actions": batch})
                 async with asyncio.timeout(14):

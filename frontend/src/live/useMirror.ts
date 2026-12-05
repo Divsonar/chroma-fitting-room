@@ -286,8 +286,8 @@ class Mirror {
           if (this.state.looks[slot]) looks[slot] = imageData(this.state.looks[slot]!.image);
         }
         const lookModes = Object.fromEntries(Object.entries(this.state.looks).filter(([,v]) => v).map(([slot,v]) => [slot, v!.mode || "physical"]));
-        const lookItems = Object.fromEntries(Object.entries(this.state.looks).filter(([,v]) => v).map(([slot,v]) => [slot, v!.itemIds || []]));
-        this.send({ type: "sync", looks, lookModes, lookItems, studio: this.studio?.snapshot(),
+        const lookItems = Object.fromEntries(Object.entries(this.state.looks).filter(([,v]) => v).map(([slot,v]) => [slot, (v!.itemIds || []).filter(id=>itemById.has(id))]));
+        this.send({ type: "sync", looks, lookModes, lookItems, studio: this.studio?.snapshot(), wardrobe:this.studio?.wardrobe(),
           occasion: this.state.occasion, preference: this.preference, greet: !this.greeted });
         this.studio?.connected();
         if (!this.state.cameraOn) this.send({ type: "camera", on: false });
@@ -303,6 +303,8 @@ class Mirror {
       case "turn_complete": this.newCaption = true; this.remoteTurnEnded = true; break;
       case "wearer_speaking": this.stopPlaybackTail(); break;
       case "studio_plan":
+      case "wardrobe_item":
+      case "wardrobe_error":
       case "studio_cancel":
       case "studio_notice": this.studio?.receive(msg); break;
       case "caption": {

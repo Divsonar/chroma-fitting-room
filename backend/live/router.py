@@ -19,6 +19,8 @@ from google.genai.errors import APIError
 from backend.stylist import DecisionBudget, StylistSession
 from backend.stylist.studio import CATALOG, short
 from backend.stylist.studio_bridge import StudioBridge, StudioBudget
+from backend.stylist.wardrobe import Wardrobe, request_key
+from backend.stylist.wardrobe_bridge import WardrobeBridge
 from .provider import MODEL, ConfigurationError, create_client, live_config, session_instruction
 from .comparison import ComparisonTurns
 from .evidence import EvidenceGuard
@@ -26,7 +28,7 @@ from .evidence import EvidenceGuard
 router = APIRouter()
 logger = logging.getLogger(__name__)
 MAX_JPEG = 160_000
-MAX_CONTROL = 2 * ((MAX_JPEG + 2) // 3 * 4) + 4_096
+MAX_CONTROL = 2 * ((MAX_JPEG + 2) // 3 * 4) + 12_000
 MAX_SESSIONS = max(1, min(8, int(os.getenv("MAX_LIVE_SESSIONS", "3"))))
 SESSION_SECONDS = max(60, min(900, int(os.getenv("LIVE_SESSION_SECONDS", "480"))))
 MAX_STARTS = max(1, min(120, int(os.getenv("LIVE_STARTS_PER_10_MINUTES", "12"))))
@@ -51,9 +53,11 @@ class Ticket:
     decision_budget: DecisionBudget = field(default_factory=DecisionBudget)
     studio_enabled: bool = False
     studio_budget: StudioBudget = field(default_factory=StudioBudget)
+    wardrobe: Wardrobe = field(default_factory=Wardrobe)
 
 
-# Only short-lived opaque upstream handles survive a browser disconnect.
+# Reconnect tickets retain the upstream handle, session budgets, wardrobe
+# descriptors and derived comparison evidence. Media stays on the active stream.
 tickets: dict[str, Ticket] = {}
 
 
@@ -105,10 +109,10 @@ def short_text(value: object, limit: int = 300) -> str:
     return value.strip()
 
 
-def look_context(mode, items):
+def look_context(mode, items, catalog=CATALOG):
     if (mode not in ("physical", "composite") or not isinstance(items, list) or len(items) > 4 or
-            any(not isinstance(item, str) or item not in CATALOG for item in items) or
-            len({CATALOG[item]["slot"] for item in items}) != len(items) or (mode == "physical" and items)):
+            any(not isinstance(item, str) or item not in catalog for item in items) or
+            len({catalog[item]["slot"] for item in items}) != len(items) or (mode == "physical" and items)):
         raise BadInput
     return (mode, tuple(items))
 
@@ -132,6 +136,9 @@ class Stream:
         self.palette_revision = None
         self.palette_priority = 0
         self.studio = StudioBridge(self, ticket.studio_budget)
+        self.imports = WardrobeBridge(self)
+        self.stylist.catalog = ticket.wardrobe.catalog
+        self.stylist.saved_labels = ticket.wardrobe.saved_labels
         self.camera_on = None
         self.context_lock = asyncio.Lock()
         self.passive_context_updates = 0
@@ -214,19 +221,35 @@ class Stream:
             if self.synced:
                 raise BadInput
             self.synced = True
+            missing_imports = False
+            if "wardrobe" in msg and self.ticket.studio_enabled:
+                try:
+                    self.ticket.wardrobe.restore(msg["wardrobe"])
+                except ValueError as exc:
+                    missing_imports = True
+                    await self.imports.error(str(exc))
             looks = msg.get("looks", {})
             if not isinstance(looks, dict) or set(looks) - {"A", "B"}:
                 raise BadInput
             modes, items = msg.get("lookModes", {}), msg.get("lookItems", {})
             if any(not isinstance(v, dict) or set(v) - {"A", "B"} for v in (modes, items)):
                 raise BadInput
+            def unavailable(item):
+                return missing_imports and isinstance(item, str) and item.startswith("import-") and item not in self.studio.catalog
             for slot in ("A", "B"):
-                meta = look_context(modes.get(slot, "physical"), items.get(slot, []))
+                ids = items.get(slot, [])
+                if missing_imports and isinstance(ids, list):
+                    ids = [item for item in ids if not unavailable(item)]
+                meta = look_context(modes.get(slot, "physical"), ids, self.studio.catalog)
                 self.stylist.set_look(slot, decode_photo(looks[slot]) if looks.get(slot) else None, *meta)
             self.saved_since_wearer_spoke = bool(self.stylist.looks)
             if "studio" in msg and self.ticket.studio_enabled:
                 try:
-                    await self.studio.update(msg["studio"])
+                    state = msg["studio"]
+                    if missing_imports and isinstance(state, dict) and isinstance(state.get("outfit"), dict):
+                        state = {**state, "outfit": {slot: layer for slot, layer in state["outfit"].items()
+                                 if not (isinstance(layer, dict) and unavailable(layer.get("itemId")))}}
+                    await self.studio.update(state)
                 except ValueError as exc:
                     raise BadInput from exc
             occasion = short_text(msg.get("occasion", ""), 160)
@@ -243,12 +266,29 @@ class Stream:
                 await self.memory("I just entered the fitting room. Welcome me briefly and ask what I am trying on.", photos=False)
         elif not self.synced:
             raise BadInput
+        elif kind in ("wardrobe_photo", "wardrobe_register", "wardrobe_update") and self.ticket.studio_enabled:
+            request = None
+            try:
+                if kind == "wardrobe_photo" or "requestId" in msg:
+                    request = request_key(msg.get("requestId"))
+                field = "data" if kind == "wardrobe_photo" else "item"
+                if set(msg) - {"type", "requestId", field}:
+                    raise ValueError("Unexpected wardrobe fields.")
+                if kind == "wardrobe_photo":
+                    await self.imports.upload(request, decode_photo(msg.get("data")))
+                else:
+                    await self.imports.register(msg.get("item"), update=kind == "wardrobe_update", request=request)
+            except BadInput:
+                await self.imports.error("Use a JPEG photograph no larger than 160 KB.", request)
+            except ValueError as exc:
+                await self.imports.error(str(exc), request)
         elif kind in ("studio_ack", "studio_request") and self.ticket.studio_enabled:
             try:
                 if kind == "studio_ack":
                     await self.studio.acknowledge(msg)
                 else:
                     brief = short(msg.get("brief"), 160)
+                    self.imports.cancel_handoff()
                     if self.studio.state and not self.studio.state["paused"]:
                         await self.studio.replace_request(brief)
                         if self.stylist.occasion != brief:
@@ -270,6 +310,7 @@ class Stream:
                 raise BadInput
             if not msg["on"]:
                 self.studio.forget_frame()
+                self.imports.cancel_handoff()
             if self.ticket.studio_enabled:
                 self.camera_on = msg["on"]
                 await self.refresh_context()
@@ -289,7 +330,7 @@ class Stream:
                 # A retransmitted receipt must not create a second memory or comparison turn.
                 same = (capture_id == last_id and not msg.get("declined") and
                         self.stylist.looks.get(slot) == decode_photo(msg.get("data")) and
-                        self.stylist.look_context(slot) == look_context(msg.get("mode", "physical"), msg.get("itemIds", [])))
+                        self.stylist.look_context(slot) == look_context(msg.get("mode", "physical"), msg.get("itemIds", []), self.studio.catalog))
                 await self.ws.send_json({"type": "snapshot_ack", "slot": slot, "id": capture_id, "accepted": same})
                 return
             voice = msg.get("voice") is True
@@ -311,7 +352,7 @@ class Stream:
             jpeg = decode_photo(msg.get("data"))
             if self.stylist.looks.get(slot) != jpeg:
                 await self.evidence.set_locked(False)
-            meta = look_context(msg.get("mode", "physical"), msg.get("itemIds", []))
+            meta = look_context(msg.get("mode", "physical"), msg.get("itemIds", []), self.studio.catalog)
             self.stylist.set_look(slot, jpeg, *meta)
             self.saved_since_wearer_spoke = True
             if capture_id is not None:
@@ -334,6 +375,7 @@ class Stream:
         elif kind == "occasion":
             occasion = short_text(msg.get("value", ""), 160)
             if occasion != self.stylist.occasion:
+                self.imports.cancel_handoff()
                 await self.evidence.set_locked(False)
             self.stylist.set_preferences(occasion, self.stylist.preference)
             prompt = f"My occasion is now {occasion!r}. Reconsider the saved options if available."
@@ -394,6 +436,7 @@ class Stream:
                     self.last_frame = now
                     self.studio.observe(media)
                     await self.session.send_realtime_input(video=types.Blob(data=media, mime_type="image/jpeg"))
+                    await self.imports.frame_arrived()
             else:
                 raise BadInput
 
@@ -412,6 +455,7 @@ class Stream:
                 transcript = content.input_transcription if content else None
                 if started or (transcript and transcript.text and not self.hearing_wearer):
                     self.saved_since_wearer_spoke = False
+                    self.imports.wearer_spoke()
                 if started or (transcript and transcript.text):
                     self.hearing_wearer = True
                 if transcript and transcript.finished:
@@ -431,7 +475,15 @@ class Stream:
                 held_for_tool = self.comparison.waiting and msg.tool_call is not None
                 if msg.tool_call:
                     for call in msg.tool_call.function_calls or []:
+                        if call.name == "import_garment" and self.ticket.studio_enabled:
+                            await self.imports.tool(call)
+                            continue
                         if call.name in ("consult_studio_team", "edit_studio") and self.ticket.studio_enabled:
+                            waiting = self.imports.deferred
+                            if waiting and waiting.last_speech == self.imports.last_speech:
+                                await self.answer_call(call, {"status": "awaiting_tracking", "instruction": "The garment is saved. Wait for the wearer to step back so the original consultation can proceed."})
+                                continue
+                            self.imports.cancel_handoff()
                             args = call.args or {}
                             await self.studio.start(args.get("brief", ""), call, args if call.name == "edit_studio" else None)
                             continue
@@ -460,6 +512,8 @@ class Stream:
                                 await self.ws.send_json({**event, "request": self.capture_requests[slot]})
                         else:
                             if event:
+                                if event.get("type") == "preferences" and previous_brief != (self.stylist.occasion, self.stylist.preference):
+                                    self.imports.cancel_handoff()
                                 if event.get("type") == "palette":
                                     await self.publish_palette(event)
                                 else:
@@ -509,6 +563,7 @@ class Stream:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await self.imports.close()
             await self.studio.close()
 
 

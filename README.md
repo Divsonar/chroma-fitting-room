@@ -1,12 +1,16 @@
 # CHROMA
 
-**Find what feels like you.** Tell Muse where you’re going and watch Hue and Form dress your live reflection. Change the occasion mid-sentence, keep two looks and ask why one works better. The studio combines real garments in the camera with nine original virtual pieces.
+**Find what feels like you.** Hold a shirt up to the camera and say, “Add this shirt to my wardrobe.” Muse reads its appearance, then Hue and Form can dress your moving reflection with a 3D version. Change the occasion mid-sentence, pin two looks and ask why one works better.
 
-[Enter the live AR studio](https://chroma-fitting-room-191432811171.asia-southeast1.run.app/?room=live) · [Explore the Style Orbit](https://chroma-fitting-room-191432811171.asia-southeast1.run.app) · [Watch the AR demo](https://github.com/Divsonar/chroma-fitting-room/releases/download/v2.0.0/chroma-ar-demo.mp4) · [Judge notes](docs/submission.md)
+[Enter the live 3D studio](https://chroma-fitting-room-191432811171.asia-southeast1.run.app/?room=live) · [Explore the Style Orbit](https://chroma-fitting-room-191432811171.asia-southeast1.run.app) · [Watch the demo](https://github.com/Divsonar/chroma-fitting-room/releases/download/v3.0.0/chroma-3d-demo.mp4) · [Judge notes](docs/submission.md)
 
-![CHROMA’s wardrobe, tracked mirror and lookbook during a deployed session with a synthetic wearer](docs/ar-studio.jpg)
+![3D wardrobe and fitted mirror in a deployed CHROMA session with a synthetic wearer](docs/3d-studio.jpg)
 
-In the **1:41 demo**, Hue picks the sky shirt and palette, Form places the cobalt frames, and the wearer interrupts Muse to change from a gallery visit to a formal dinner. Muse applies a midnight jacket and silver frames. Gemini Decisions selects B at 0.9591 confidence. The moving camera portrait and shopper voice are synthetic. The labeled cursors, tracking, A/B results and Muse’s voice were recorded from the deployed session. [Final comparison](docs/ar-comparison.jpg) · [Mobile studio](docs/ar-mobile.jpg)
+The **Demo Wardrobe** preloads ten original models, 6.7 MiB of GLBs in total. Inspect any piece in 3D before turning on a camera. In a live session, use the camera, upload a garment photo, or load a compatible GLB. Photo imports use Gemini’s reading of color, pattern and cut to personalize a prebuilt mesh. The garment’s original dimensions and exact construction cannot be recovered from one photograph.
+
+The film uses an original synthetic shopper and synthesized wearer speech. The imported models, labeled cursor actions, fitting, look captures and Muse’s native audio were recorded on Cloud Run. [Imported garment inspector](docs/3d-inspector.jpg) · [Two fitted looks](docs/3d-comparison.jpg)
+
+![All ten prebuilt garments and accessories rendered directly from their GLBs](docs/3d-wardrobe.jpg)
 
 ## The Style Orbit
 
@@ -21,7 +25,7 @@ The eyewear, hats, earrings, handbag, scarf and watch are built in code from ori
 ## Try the studio
 
 1. Choose **Start live session**, review what goes to Google and grant camera/microphone access. For hands-free A/B capture, enable **Hands-free snapshots**. Stand back until the studio sees your face and both shoulders.
-2. Say “I’m dressing for a formal dinner. Ask Hue and Form to put a look together.” Watch the stylists pick pieces from the wardrobe and place them on your moving reflection. For an exact edit, say “Muse, put on the silver panto glasses.”
+2. Hold a garment clearly in view and say “Add this shirt to my wardrobe.” Reselect it from the rail at any time. Say “I’m dressing for a formal dinner. Ask Hue and Form to put a look together.” Watch their cursors carry real selections to tracked anchors. Turn your head or lift an arm to see the pieces follow.
 3. Say “Remember this as option A.” Interrupt Muse with “Actually, it’s a casual café. Swap the blazer for the sand chore jacket.” Capture B and ask which suits the new occasion. Both thumbnails include the pieces visible when you captured them.
 4. Use the wardrobe to try an item yourself. Adjust its offset, scale or rotation. **Pause** hands you control of further edits, **Undo** restores the previous outfit, and **Save** keeps your A/B snapshots on this device.
 
@@ -31,7 +35,7 @@ You can also compare physical items without wearing virtual pieces. The earlier 
 
 ```text
 Camera ──┬─► Browser worker: Face Landmarker + Pose Landmarker
-         │         └─► Canvas: original wardrobe art on tracked anchors
+         │         └─► Three.js / WebGL2: skinned GLBs and depth occlusion
          │                    └─► Consented, composited A/B snapshots
          └─► JPEG ≤1 fps ─┐
 Microphone: 16 kHz PCM ──┼─► Same-origin WebSocket · Cloud Run / FastAPI
@@ -40,9 +44,15 @@ Outfit revision + slots ─┘          ├─► gemini-4-live: Muse, 24 kHz vo
 Validated plan ─► labeled cursor ─► visible placement ─► acknowledgement to Muse
 ```
 
-**Local AR.** The browser loads Google's Face Landmarker and Pose Landmarker Lite in a worker when capture starts. Facial landmarks set eyewear and hat position, rotation and scale. Shoulders and hips drive an 18-band garment warp. The camera and overlay share the same crop and reflection transform, including after resizing. Items fade when their anchor disappears. A captured studio look includes the virtual layers and their catalog IDs. Pinned weights, checksums and notices ship with the app. [Tracking model records](frontend/public/tracking/README.md) · [Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/web_js) · [Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/web_js)
+**Local 3D AR.** Google’s Face Landmarker and Pose Landmarker Lite run in a browser worker. Face landmarks orient eyewear and hats. Shoulders, hips, elbows and wrists drive torso rotation and garment skinning. Three.js renders original volumetric meshes, fitted materials and local face occlusion into a transparent WebGL2 canvas over the camera. The camera and overlay share their crop and reflection transform through resizes. Lost anchors fade. The A/B capture combines the camera and visible 3D pieces and records their catalog IDs. [Tracking model records](frontend/public/tracking/README.md) · [Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/web_js) · [Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/web_js)
+
+**Dynamic imports.** For a photo, Muse sees a selected reference or the garment visible in the consented live camera. Its validated tool call specifies a template, observed color, approximate hex, cut, pattern and material finish. The browser applies those settings to the fitted mesh. The wearer can change the fabric color, pattern, finish and silhouette in the 3D inspector. For a compatible GLB, the browser checks the file before loading its actual geometry and embedded materials. Only the text descriptor crosses the WebSocket. The server assigns or validates session-scoped IDs, which Hue, Form and Muse can reference in subsequent decisions and look comparisons. Each session holds up to eight imports.
+
+**Original wardrobe and GLB compatibility.** The collection contains two pairs of glasses, two hats, ivory and pine tops, sky and white shirts, a navy blazer and a casual chore jacket. The models include closed rims, temple arms, brims, inner fabric surfaces, cuffs and collars as appropriate. Apparel uses five named joints (`Spine`, `UpperArm.L`, `Forearm.L`, `UpperArm.R`, `Forearm.R`). Use the selected template’s rest pose, shoulder span and head anchor as the authoring reference. Import a self-contained GLB 2.0, at most 8 MiB and 160,000 vertices, with embedded core PNG/JPEG textures and neutral rest pose. The importer explains incompatible files before registration. Rebuild the original meshes with `python scripts/build_wardrobe.py`. Generate catalog thumbnails and check joint deformation with `python scripts/render_wardrobe.py --channel msedge`. [Download the compatible white shirt](https://chroma-fitting-room-191432811171.asia-southeast1.run.app/wardrobe/white-shirt.glb) · [Source wardrobe](frontend/public/wardrobe)
 
 **Three roles, one speaking stylist.** Muse is the native Gemini Live session. Its wardrobe tool handles a direct request using allowlisted catalog IDs and bounded transforms. For a broader brief, the relay can ask Hue and Form in parallel. Each gets an independent Gemini Decisions request with a different design question and eligible items. Hue chooses a color piece and a coordinating palette. Form evaluates eyewear, headwear or outerwear. A weak choice prompts clarification. The relay sequences the actions against one outfit revision. The browser acknowledges placement after the cursor reaches its target. Manual edits, tracking loss and interruption can cancel a pending plan. Four team consultations and twenty plan attempts are available per session.
+
+If the garment hides the wearer during a voice import, the studio asks them to step back. It waits up to 20 seconds for the necessary anchor and a fresh camera frame before using a specialist consultation. A new brief, a manual outfit change or a pause cancels the pending fitting.
 
 Passive studio updates use Gemini’s mid-session context API. It receives validated item IDs, bounded transforms, the outfit revision and visibility flags. Conversation, microphone input and explicit requests stay on their usual Live paths. [Live session management](https://aistudio.google.com/docs/live-api/session-management#context-updates)
 
@@ -109,7 +119,7 @@ The public deployment scales from zero to one instance, allows eight concurrent 
 ## Privacy and limits
 
 - Face and body landmarks stay in the browser. The relay receives two visibility flags, the virtual outfit, microphone audio, selected camera frames and consented A/B stills. Hue and Form may each see one recent physical frame when you request a look. No facial identification or body scoring is performed.
-- Virtual layers give a frontal styling preview. The warp approximates shoulder and torso motion. Side profiles, occlusion, draping and sizing can differ from the physical item. The camera works best in even light with both shoulders visible.
+- Garments provide a visual fit preview. Skeletal deformation approximates motion. Cloth weight, body collision, rear views and sizing can differ from the physical garment. Show both shoulders and wrists in even light for the clearest sleeve movement. Landmarks and imported GLB geometry stay on the device.
 
 - The browser shows when it is transmitting. Mute stops microphone packets and the camera control stops frame transmission. Ending the session releases the media tracks.
 - CHROMA keeps media in memory and omits request payloads from logs. Saving explicitly keeps the two snapshots in local browser storage. Starting a later session with saved looks sends those references to Google again.
@@ -122,7 +132,28 @@ The public deployment scales from zero to one instance, allows eight concurrent 
 
 ## Verification
 
-These checks used the Singapore deployment on December 5, 2026. Browser tests used synthetic camera and microphone inputs. Spoken replies in the deployed tests came from Gemini.
+### 3D wardrobe
+
+These checks ran on December 5, 2026. The Gemini tests used synthetic media. The independent movement tests used two recordings of real people and kept their footage inside the test browser.
+
+| Check | Observation |
+| --- | --- |
+| Browser import and session continuity | On revision `00018-guw`, Edge ran for 188 seconds on one WebSocket. It sent 180 camera frames and 6,039,040 microphone PCM bytes and received 1,247,530 bytes of native audio. The browser scheduled 128 playback buffers, observed seven interruptions, edited a photo garment, imported a local GLB, captured both composites and restored the two items and snapshots after a forced reconnect. Ending the session stopped every test media track. |
+| Real voice and photo import | On Cloud Run, Gemini identified a submitted maroon striped shirt in 2.04 seconds. A later spoken request added a different solid green shirt from the camera. Hue selected each new item ID via a genuine Decisions request. The relay returned 344,642 native PCM bytes in that session. |
+| Raising arms and leaning | Edge loaded the deployed app and both landmarkers. In 200 inspected rendered frames of the Army power jump, wrist height ranged from −1.38 to +1.55 shoulder widths. A cuff vertex moved 2.47 model units under skinning. The depth buffer and JPEG composites were verified. [Source recording, U.S. Army](https://commons.wikimedia.org/wiki/File:Conditioning_Drill_1-_Power_Jump.webm) |
+| Turning | Across 189 rendered frames of the windmill lunge, the measured torso yaw ranged from −146.36° to −26.88°. The cuff deformed up to 1.90 model units. The test used a cropped, resampled copy of Taco Fleur’s CC BY-SA 4.0 footage. [Source recording and license](https://commons.wikimedia.org/wiki/File:Kettlebell_Windmill_Lunge.webm) |
+| Material and mesh inspection | All six photo patterns changed rendered pixels in WebGL. The deployed editor showed the maroon `#6A1B29` and cream `#F5E6CA` returned by Gemini. Changing the stripe color changed the rendered model. Rotating the orbit view changed over 17,600 pixels per tested photo variant. Reimporting a local GLB displayed five skinned meshes. |
+| Before camera consent | Edge displayed all ten models at desktop 1440 × 900 and mobile 390 × 844 viewport sizes. Keyboard rotation changed the rendered shirt. Inspecting models and dismissing the import consent dialog opened zero camera streams and zero Gemini sockets. [Mobile inspector](docs/3d-mobile.jpg) |
+| Resource cleanup and fallback | Two camera toggles and End released all three created WebGL renderers, contexts and tracking workers. With WebGL2 unavailable, the interface explained the limitation and physical-camera capture still produced a JPEG. |
+
+Run `python -m unittest discover -s tests` and `bun test tests` for offline checks. For the public import journey, run `python -m tests.wardrobe_journey --url https://YOUR-SERVICE --speech-dir YOUR-WAV-DIRECTORY`. This test and the opt-in native import test use real Gemini quota. The recorded-motion runner documents its local video setup. [Moving-person test](tests/real_motion_3d.py) · [Real Gemini import test](tests/test_import_live.py)
+
+<details>
+<summary>Earlier releases and their verification results</summary>
+
+### Previous 2D studio release
+
+The following measurements refer to the earlier Singapore deployment. Its browser tests used synthetic camera and microphone inputs. Spoken replies came from Gemini.
 
 | AR studio check | Observed result |
 | --- | --- |
@@ -168,7 +199,9 @@ bun test tests/studio_state.test.ts tests/landmarks.test.ts
 | Controlled Edge soak | 185.0 s, 176 JPEG frames, 5,920,000 input PCM bytes. Used synthetic capture devices and a scripted provider to exercise reconnect, cancellation and local saves deterministically |
 | Repeatable native network soak on final revision `00007-cpp` | 185.0 s on a single socket, 181 JPEGs and 5,920,000 PCM input bytes. The relay returned 625,924 native audio bytes, including 355,200 bytes of non-silent chunks after the occasion changed at 145 s |
 
-Run the Python suite with `python -m unittest discover -s tests`. For the controlled browser journey, build the frontend, install `playwright==1.65.3` and Microsoft Edge, then run `python -m tests.browser_journey --seconds 185`. The provider double runs inside the test process. Production uses the Google SDK.
+</details>
+
+For the controlled browser journey, build the frontend, install `playwright==1.65.3` and Microsoft Edge, then run `python -m tests.browser_journey --seconds 185`. The provider double runs inside the test process. Production uses the Google SDK.
 
 For an independent real-provider network test, run `python -m tests.native_soak --url https://YOUR-CHROMA-SERVICE` with the project requirements installed. This uses project quota. It sends synthetic frames and paced microphone packets for 185 seconds and requires a non-silent native response to a new occasion after minute two.
 
@@ -176,4 +209,4 @@ To record a private session on Windows, install Playwright and its FFmpeg compon
 
 ## Credits
 
-Built for JustBuildLah with Gemini 4, Technical Developers track and Gemini Audio. The standby portrait is generated editorial artwork. Instrument Serif is bundled under its accompanying SIL Open Font License. Application code is available under the [MIT license](LICENSE).
+Built for JustBuildLah with Gemini 4, Technical Developers track and Gemini Audio. The standby portrait and optional burgundy-check sample photo are original generated artwork. The ten original garment and accessory meshes are authored in Python and ship with their source. Instrument Serif is bundled under its accompanying SIL Open Font License. The project is available under the [MIT license](LICENSE).

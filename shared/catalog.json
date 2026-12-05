@@ -5,6 +5,7 @@
   {"id":"ivory-bucket","name":"Ivory bucket hat","slot":"hat","anchor":"head","color":"Ivory","hex":"#EADFC9","material":"Washed canvas"},
   {"id":"ivory-knit","name":"Ivory ribbed knit","slot":"top","anchor":"torso","color":"Ivory","hex":"#EBE2CF","material":"Ribbed cotton"},
   {"id":"sky-shirt","name":"Sky poplin shirt","slot":"top","anchor":"torso","color":"Sky","hex":"#94B8D7","material":"Cotton poplin"},
+  {"id":"white-shirt","name":"White dress shirt","slot":"top","anchor":"torso","color":"Porcelain","hex":"#F6F4EE","material":"Cotton shirting"},
   {"id":"pine-tee","name":"Pine crewneck tee","slot":"top","anchor":"torso","color":"Pine","hex":"#365949","material":"Cotton jersey"},
   {"id":"navy-jacket","name":"Midnight tailored jacket","slot":"jacket","anchor":"torso","color":"Navy","hex":"#243650","material":"Tailored wool twill"},
   {"id":"sand-jacket","name":"Sand chore jacket","slot":"jacket","anchor":"torso","color":"Sand","hex":"#BBA782","material":"Cotton canvas"}

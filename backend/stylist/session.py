@@ -58,6 +58,8 @@ class StylistSession:
         self.preference = ""
         self._looks: dict[str, bytes] = {}
         self._look_context = {}
+        self.catalog = CATALOG
+        self.saved_labels = {}
         self._revision = 0
         self._scored_revision = -1
         self._score: decisions.Decision | None = None
@@ -82,7 +84,7 @@ class StylistSession:
         mode, items = self.look_context(slot)
         if mode == "physical":
             return "Physical camera photograph; visible clothes and accessories are physically present."
-        names = ", ".join(CATALOG[item]["name"] for item in items) or "virtual studio pieces"
+        names = self.saved_labels.get(slot, (None, ""))[1] or "virtual studio pieces"
         return ("AR composite of a camera photograph and virtual overlays: " + names +
                 ". Compare the visual styling only. Physical fit, fabric behavior and measurements are unknown.")
 
@@ -101,10 +103,25 @@ class StylistSession:
         if jpeg is None:
             self._looks.pop(slot, None)
             self._look_context.pop(slot, None)
+            self.saved_labels.pop(slot, None)
             self._budget.last_pair = self._budget.last_decision = None
         else:
             self._looks[slot] = jpeg
             self._look_context[slot] = meta
+            sig = (hashlib.blake2b(jpeg, key=self._budget.salt, digest_size=16).digest(), meta)
+            if mode == "composite" and self.saved_labels.get(slot, (None,))[0] != sig:
+                description = []
+                for item_id in items:
+                    item = self.catalog[item_id]
+                    if "origin" in item:
+                        if item["origin"] == "glb" and item["color"] == "Original":
+                            description.append(f"imported {item['slot']} with its device-local material; use the photo for visible color")
+                        else:
+                            shades = item["hex"] + (" with " + item["secondaryHex"] if "secondaryHex" in item else "")
+                            description.append(f"imported {item['slot']} ({shades}, {item['pattern']}, {item['finish']}, {item['silhouette']})")
+                    else:
+                        description.append(item["name"])
+                self.saved_labels[slot] = (sig, ", ".join(description))
         self._revision += 1
 
     def set_preferences(self, occasion: str, preference: str) -> None:

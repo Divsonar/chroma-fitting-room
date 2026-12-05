@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import type useMirror from "../live/useMirror";
 import { boundedTransform, itemById, neutralTransform } from "./contracts";
+import {SessionWardrobe} from "./sessionWardrobe";
+import type {CatalogItem,WardrobeItem} from "./contracts";
 import type { StudioAction, StudioBridge, StudioClientMessage, StudioColor, StudioEvent, StudioOutfit,
   StudioPlan, StudioState, TrackingInfo, Transform } from "./contracts";
 
@@ -8,10 +10,10 @@ type Look = { outfit: StudioOutfit; palette: StudioColor[] };
 type ActiveAction = { planId: string; index: number; action: StudioAction };
 type Workspace = Look & {
   tracking: TrackingInfo; paused: boolean; revision: number; activity: StudioAction[];
-  activeAction: ActiveAction | null; notice: string; canUndo: boolean;
+  activeAction: ActiveAction | null; notice: string; canUndo: boolean; imports: CatalogItem[];
 };
 const initial = (): Workspace => ({ outfit: {}, palette: [], tracking: {face: false, torso: false, status: "off"},
-  paused: false, revision: 0, activity: [], activeAction: null, notice: "", canUndo: false });
+  paused: false, revision: 0, activity: [], activeAction: null, notice: "", canUndo: false, imports:[] });
 const isColor = (c: StudioColor) => c && typeof c.name === "string" && c.name.length <= 50 && /^#[\da-f]{6}$/i.test(c.hex);
 
 export class Studio implements StudioBridge {
@@ -26,7 +28,15 @@ export class Studio implements StudioBridge {
   private watchdog = 0;
   private timer = 0;
   private lastState = "";
-  constructor(private send: (msg: StudioClientMessage) => void) {}
+  private collection:SessionWardrobe;
+  constructor(private send: (msg: StudioClientMessage) => void) {
+    this.collection=new SessionWardrobe(send,notice=>this.update({imports:this.collection.list(),outfit:{...this.state.outfit},...(notice?{notice}:{})}));
+  }
+  wardrobe = ()=>this.collection.sync();
+  importPhoto = (data:string)=>this.live ? this.collection.photo(data):Promise.reject(new Error("Start a live session first."));
+  importGlb = (item:WardrobeItem,blob:Blob)=>this.live ? this.collection.glb(item,blob):Promise.reject(new Error("Start a live session first."));
+  editImport = (item:WardrobeItem)=>this.live ? this.collection.edit(item):Promise.reject(new Error("Start a live session first."));
+  setImportPreview = (id:string,item:CatalogItem,url:string)=>this.collection.preview(id,item,url);
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   getState = () => this.state;
   snapshot = (): StudioState => ({ revision: this.state.revision, outfit: this.state.outfit, paused: this.state.paused,
@@ -60,15 +70,17 @@ export class Studio implements StudioBridge {
   connected = () => { this.live = true; this.lastState = JSON.stringify(this.snapshot()); };
   disconnected = () => {
     this.live = false;
+    this.collection.disconnect();
     this.cancel("Connection interrupted. The visible outfit has been kept.");
     clearTimeout(this.timer); this.timer = 0;
   };
   ended = () => {
     this.disconnected();
+    this.collection.clear();
     this.handled = []; this.history = []; this.capture = null; this.state = initial();
     this.update({});
   };
-  dispose = () => { this.live = false; clearTimeout(this.watchdog); clearTimeout(this.timer); this.capture = null; };
+  dispose = () => { this.live = false; clearTimeout(this.watchdog); clearTimeout(this.timer); this.capture = null; this.collection.clear(); };
   setTracking = (info: TrackingInfo) => {
     const previous = this.state.tracking;
     if (info.face === previous.face && info.torso === previous.torso && info.status === previous.status) return;
@@ -115,6 +127,8 @@ export class Studio implements StudioBridge {
     this.watchdog = window.setTimeout(() => this.cancel("The cursor could not reach its target. Ask the stylists to try again."), 5500);
   }
   receive = (event: StudioEvent) => {
+    if(event.type==="wardrobe_item"){this.collection.accept(event.item,event.requestId);return;}
+    if(event.type==="wardrobe_error"){this.collection.fail(event.requestId,event.message);return;}
     if (event.type === "studio_notice") { this.update({notice: String(event.message).slice(0, 300)}); return; }
     if (event.type === "studio_cancel") { if (this.plan?.id === event.id) this.cancel("The plan was interrupted."); return; }
     if (typeof event.id !== "string" || !event.id || event.id.length > 96 || this.handled.includes(event.id)) return;
@@ -200,6 +214,7 @@ export default function useStudio(mirror: ReturnType<typeof useMirror>) {
     const detach = mirror.bindStudio(studio);
     return () => { detach(); studio.dispose(); };
   }, [mirror.bindStudio, studio]);
-  return {...state, setTracking:studio.setTracking, registerSnapshot:studio.registerSnapshot, finishAction:studio.finishAction,
+  return {...state, importPhoto:studio.importPhoto, importGlb:studio.importGlb, editImport:studio.editImport, setImportPreview:studio.setImportPreview,
+    setTracking:studio.setTracking, registerSnapshot:studio.registerSnapshot, finishAction:studio.finishAction,
     applyItem:studio.applyItem, removeItem:studio.removeItem, adjustItem:studio.adjustItem, undo:studio.undo, togglePause:studio.togglePause, request:studio.request};
 }

@@ -7,6 +7,7 @@ from google.genai import types
 
 from backend.stylist import SYSTEM_INSTRUCTION, TOOL_DECLARATIONS, UNCERTAIN_INSTRUCTION
 from backend.stylist.studio import CATALOG, STUDIO_INSTRUCTION, STUDIO_TOOLS
+from backend.stylist.wardrobe import import_tool
 
 
 MODEL = "gemini-4-live"
@@ -49,7 +50,7 @@ def live_config(handle: str | None = None, *, studio: bool = False) -> types.Liv
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
         system_instruction=session_instruction(studio),
-        tools=[{"function_declarations": TOOL_DECLARATIONS + (STUDIO_TOOLS if studio else [])}],
+        tools=[{"function_declarations": TOOL_DECLARATIONS + (STUDIO_TOOLS + [import_tool()] if studio else [])}],
         input_audio_transcription={},
         output_audio_transcription={},
         context_window_compression={"sliding_window": {}},
