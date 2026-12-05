@@ -1,3 +1,5 @@
+![CHROMA — Speak your style into existence. Built at JustBuildLah · Gemini 4 · Google Cloud. A blue Saturn is orbited by glasses, a hat, a silver hoop and a tailored blazer.](docs/assets/banner.png)
+
 # CHROMA
 
 **Speak your style into existence.** Ask for an outfit, see a photograph of yourself wearing it, then change your mind aloud. CHROMA keeps the camera and native Gemini conversation open while the image develops. A generated look appears beside a live view of the wearer.
