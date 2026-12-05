@@ -2,9 +2,11 @@
 
 **Find what feels like you.** Try on two real accessories, ask a stylist what changes, and change the occasion mid-conversation. CHROMA keeps the two looks in view while you talk.
 
-[Open the live fitting room](https://chroma-fitting-room-191432811171.asia-southeast1.run.app)
+[Open the live fitting room](https://chroma-fitting-room-191432811171.asia-southeast1.run.app) · [Watch the 2:19 demo (MP4)](https://github.com/Divsonar/chroma-fitting-room/releases/download/v1.0.0/chroma-demo.mp4)
 
-![The CHROMA fitting room on desktop, with an editorial standby image and empty comparison slots](docs/mirror-desktop.png)
+![The recorded indoor-dinner comparison, with two saved looks, three color swatches and Gemini’s recommendation for the gold frames](docs/live-comparison.jpg)
+
+The recording uses staged camera images, a synthetic shopper voice and synthetic narration. Gemini generated the stylist’s spoken replies during the recorded Cloud Run session. At 1:24 the shopper interrupts to change the occasion from an outdoor lunch to a formal dinner. At 2:00 the mirror shows both saved looks, the dinner palette and why the stylist chose B. The edit shortens quiet pauses.
 
 ## Try the mirror
 
@@ -13,7 +15,7 @@
 3. Change the item and say “Capture these as B. How do they compare?” The two thumbnails are the frozen references for the comparison. You can also capture each look with its button.
 4. Interrupt the spoken answer with “Actually, I'm dressing for a formal dinner.” Check the updated recommendation, color swatches, and lighting note. Use **Save** to keep the snapshots on this browser or **Clear** to remove them.
 
-The standby photograph and sample palette are labeled editorial examples. The public app starts every consultation with browser permission and a new connection to Google. [Mobile view](docs/mirror-mobile.png)
+The standby photograph and sample palette are labeled editorial examples. The public app starts every consultation with browser permission and a new connection to Google. [Desktop view](docs/mirror-desktop.png) · [Mobile view](docs/mirror-mobile.png)
 
 ## How it works
 
@@ -103,6 +105,7 @@ The public deployment scales from zero to one instance, allows eight concurrent 
 - CHROMA keeps media in memory and omits request payloads from logs. Saving explicitly keeps the two snapshots in local browser storage. Starting a later session with saved looks sends those references to Google again.
 - Google processes live streams and the selected comparison images under the project’s API terms. Session resumption involves upstream session state. [Gemini API terms](https://ai.google.dev/gemini-api/terms)
 - Camera exposure, white balance, distance and fabric reflectance affect color estimates. Swatches are approximate. The stylist can request better light, a different angle, or a clearer preference.
+- The camera can show apparent lens tint. Confirm UV protection, prescription and other optical properties from the product specifications. An on-screen note flags this limitation in the recording.
 - Browser support for switching cameras depends on the device. A restarted Cloud Run process can invalidate its resume ticket. Start another session to restore the displayed references.
 
 ## Verification
@@ -114,16 +117,17 @@ These checks used the Singapore deployment on December 5, 2026. Browser tests us
 | Frontend type check and production build | Passed |
 | Python regression tests | 23 passed |
 | Public Cloud Run | HTTPS app and health route accessible without sign-in |
+| Browser permissions on the release | Edge opened live synthetic audio and video tracks on the deployed HTTPS origin. Denying media access produced an on-screen message and opened zero relay sockets |
 | Native Live, direct | Received 19,202 bytes of 24 kHz PCM, peak amplitude 16,147 |
 | Native Live, through Cloud Run | Received 24,002 bytes of PCM, peak amplitude 15,959 |
-| Release browser soak, revision `00005-mr9` | 188.02 s on one WebSocket, 180 JPEG frames spanning 187.919 s, maximum frame gap 1.088 s, 6,024,960 input PCM bytes and 951,366 bytes of native output delivered in 100 Web Audio buffers. Gemini recalled the shapes and occasion after minute two |
+| Continuous browser stream on revision `00006-sdx` | 188.01 s on one WebSocket, 179 JPEGs, maximum frame gap 1.069 s and 6,021,120 input PCM bytes. The browser played 1,430,888 bytes of native Gemini audio across 129 buffers. The stylist recalled the gold frames and occasion after minute two |
 | Confidence and explanation | A repeated request with an unchanged brief and confidence 0.4799 elicited a clarification. After the shopper specified delicate round frames, Decisions selected B at 0.9792. The spoken recommendation and four displayed model swatches matched the new brief |
-| Deployed interruption and capture | Both looks captured by voice. In a separate native session, five interruption events stopped 22 queued playback buffers |
-| Deployed memory and recovery | In a separate 187.06 s continuous run, the stylist identified the two earlier frame shapes and the dinner occasion after minute two. After a forced WebSocket reconnect, the thumbnails matched byte-for-byte and Gemini correctly recalled rectangular A, round B, and the formal dinner |
-| Decisions API | A real request comparing two synthetic eyewear diagrams chose A with confidence 0.951758693888482 |
-| Decisions palette preflight | Comparing two synthetic eyewear portraits returned B at 0.9405 and an ivory, camel and soft-gold palette at 0.9045. The separate accent question supported soft gold at 0.8733 |
+| Deployed interruption and capture | The recording shows both looks captured by voice. When the shopper interrupted a spoken description to change the occasion, the browser stopped queued native playback within 378 ms |
+| Deployed memory and recovery | After the 188.01 s soak, a forced WebSocket reconnect restored byte-identical thumbnails and the dinner occasion. In a new spoken reply Gemini identified the formal indoor dinner and B’s clear gold frames |
+| Portrait comparison on revision `00006-sdx` | Edge displayed **Recommended · Look B** at 0.9190 and a Gemini Decisions palette of ivory `#F4EFE2`, camel `#B58B60` and soft gold `#C3A268` at 0.8289. Gemini’s native voice recommended B for the indoor dinner, explained the clear lenses and fine gold frames, and named all three displayed colors |
+| Eyewear advice on revision `00007-cpp` | Asked whether tint establishes UV protection, Gemini said the wearer would need the product specifications. Edge played 35 native audio buffers and sent 21 synthetic camera frames in that session |
 | Controlled Edge soak | 185.0 s, 176 JPEG frames, 5,920,000 input PCM bytes. Used synthetic capture devices and a scripted provider to exercise reconnect, cancellation and local saves deterministically |
-| Repeatable native network soak | 185.0 s on a single socket, 180 JPEGs and 5,920,000 PCM input bytes. Google returned 314,880 bytes of non-silent audio chunks after the occasion changed at 145 s |
+| Repeatable native network soak on final revision `00007-cpp` | 185.0 s on a single socket, 181 JPEGs and 5,920,000 PCM input bytes. The relay returned 625,924 native audio bytes, including 355,200 bytes of non-silent chunks after the occasion changed at 145 s |
 
 Run the Python suite with `python -m unittest discover -s tests`. For the controlled browser journey, build the frontend, install `playwright==1.65.3` and Microsoft Edge, then run `python -m tests.browser_journey --seconds 185`. The provider double runs inside the test process. Production uses the Google SDK.
 
