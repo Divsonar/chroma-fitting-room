@@ -1,0 +1,427 @@
+"""A bounded same-origin browser relay. Audio and video never touch disk."""
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import secrets
+import time
+from collections import deque
+from contextlib import suppress
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from google.genai import types
+from google.genai.errors import APIError
+
+from backend.stylist import DecisionBudget, StylistSession
+from .provider import MODEL, ConfigurationError, create_client, live_config
+
+router = APIRouter()
+logger = logging.getLogger(__name__)
+MAX_JPEG = 160_000
+MAX_CONTROL = 2 * ((MAX_JPEG + 2) // 3 * 4) + 2_000
+MAX_SESSIONS = max(1, min(8, int(os.getenv("MAX_LIVE_SESSIONS", "3"))))
+SESSION_SECONDS = max(60, min(900, int(os.getenv("LIVE_SESSION_SECONDS", "480"))))
+MAX_STARTS = max(1, min(120, int(os.getenv("LIVE_STARTS_PER_10_MINUTES", "12"))))
+starts: deque[float] = deque()
+active = 0
+
+
+class BadInput(Exception):
+    pass
+
+
+class EndSession(Exception):
+    pass
+
+
+@dataclass
+class Ticket:
+    deadline: float
+    handle: str | None = None
+    busy: bool = False
+    visual_actions: int = 0
+    decision_budget: DecisionBudget = field(default_factory=DecisionBudget)
+
+
+# Only short-lived opaque upstream handles survive a browser disconnect.
+tickets: dict[str, Ticket] = {}
+
+
+def allowed_origin(ws: WebSocket) -> bool:
+    origin = ws.headers.get("origin", "")
+    try:
+        parsed = urlsplit(origin)
+        return (
+            parsed.scheme in {"https", "http"}
+            and not parsed.username and not parsed.password
+            and not parsed.path and not parsed.query and not parsed.fragment
+            and parsed.netloc.lower() == ws.headers.get("host", "").lower()
+        )
+    except ValueError:
+        return False
+
+
+def valid_jpeg(data: bytes) -> bool:
+    return 5 <= len(data) <= MAX_JPEG and data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")
+
+
+def decode_photo(value: object) -> bytes:
+    if not isinstance(value, str) or len(value) > 4 * ((MAX_JPEG + 2) // 3):
+        raise BadInput
+    try:
+        result = base64.b64decode(value, validate=True)
+    except ValueError as exc:
+        raise BadInput from exc
+    if not valid_jpeg(result):
+        raise BadInput
+    return result
+
+
+def parse_control(text: str) -> dict:
+    if len(text) > MAX_CONTROL:
+        raise BadInput
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError) as exc:
+        raise BadInput from exc
+    if not isinstance(data, dict):
+        raise BadInput
+    return data
+
+
+def short_text(value: object, limit: int = 300) -> str:
+    if not isinstance(value, str) or len(value) > limit:
+        raise BadInput
+    return value.strip()
+
+
+class Stream:
+    def __init__(self, ws, session, stylist, ticket):
+        self.ws = ws
+        self.session = session
+        self.stylist = stylist
+        self.ticket = ticket
+        self.capture_calls = {}
+        self.capture_requests = {}
+        self.controls = deque()
+        self.last_frame = 0.0
+        self.synced = False
+
+    async def memory(self, text, *, complete=True, photos=True):
+        parts = []
+        if photos:
+            for slot in ("A", "B"):
+                photo = self.stylist.looks.get(slot)
+                if photo:
+                    parts.extend([types.Part(text=f"Frozen reference for option {slot}:"),
+                                  types.Part.from_bytes(data=photo, mime_type="image/jpeg")])
+        parts.append(types.Part(text=text))
+        await self.session.send_client_content(
+            turns=types.Content(role="user", parts=parts), turn_complete=complete
+        )
+
+    async def answer_call(self, call, response):
+        await self.session.send_tool_response(function_responses=[
+            types.FunctionResponse(id=call.id, name=call.name, response=response)
+        ])
+
+    async def control(self, msg):
+        kind = msg.get("type")
+        if kind == "end":
+            raise EndSession
+        now = time.monotonic()
+        while self.controls and now - self.controls[0] > 10:
+            self.controls.popleft()
+        if len(self.controls) >= 24:
+            raise BadInput
+        self.controls.append(now)
+        if kind in ("snapshot", "compare", "occasion") and not msg.get("declined"):
+            self.ticket.visual_actions += 1
+            if self.ticket.visual_actions > 48:
+                raise BadInput
+        if kind == "sync":
+            if self.synced:
+                raise BadInput
+            self.synced = True
+            looks = msg.get("looks", {})
+            if not isinstance(looks, dict) or set(looks) - {"A", "B"}:
+                raise BadInput
+            for slot in ("A", "B"):
+                self.stylist.set_look(slot, decode_photo(looks[slot]) if looks.get(slot) else None)
+            occasion = short_text(msg.get("occasion", ""), 160)
+            preference = short_text(msg.get("preference", ""))
+            self.stylist.set_preferences(occasion, preference)
+            if looks or occasion or preference:
+                await self.memory(f"My stated occasion is {occasion!r}. My style preference is {preference!r}. "
+                                  "Keep the labeled options as my current fitting-room references.",
+                                  complete=False)
+            if msg.get("greet") is True:
+                await self.memory("I just entered the fitting room. Welcome me briefly and ask what I am trying on.", photos=False)
+        elif not self.synced:
+            raise BadInput
+        elif kind == "audio_end":
+            await self.session.send_realtime_input(audio_stream_end=True)
+        elif kind == "camera":
+            if type(msg.get("on")) is not bool:
+                raise BadInput
+            description = ("I turned the camera on." if msg["on"] else
+                           "I paused the camera. You can discuss saved options; ask me to turn the camera on for a current view.")
+            await self.memory(description, complete=False, photos=False)
+        elif kind == "snapshot":
+            slot = msg.get("slot")
+            if slot not in ("A", "B"):
+                raise BadInput
+            capture_id = msg.get("id")
+            if capture_id is not None and (type(capture_id) is not int or not 0 <= capture_id < 2**31):
+                raise BadInput
+            voice = msg.get("voice") is True
+            if voice and (slot not in self.capture_calls or msg.get("request") != self.capture_requests.get(slot)):
+                if capture_id is not None:
+                    await self.ws.send_json({"type": "snapshot_ack", "slot": slot, "id": capture_id, "accepted": False})
+                return
+            call = self.capture_calls.pop(slot, None) if voice else None
+            if voice:
+                self.capture_requests.pop(slot, None)
+            if msg.get("declined") is True:
+                if call:
+                    await self.answer_call(call, {"captured": False, "reason": "Capture declined or camera unavailable."})
+                return
+            self.stylist.set_look(slot, decode_photo(msg.get("data")))
+            if capture_id is not None:
+                await self.ws.send_json({"type": "snapshot_ack", "slot": slot, "id": capture_id, "accepted": True})
+            both = all(self.stylist.looks.get(key) for key in ("A", "B"))
+            instruction = (f"I saved option {slot}. Compare the two labeled frozen options for my occasion. "
+                           "Show the comparison and relevant palette." if both else
+                           f"I saved this as option {slot}. Remember the frozen reference and acknowledge briefly.")
+            await self.memory(instruction, complete=not call)
+            if call:
+                await self.answer_call(call, {"captured": True, "slot": slot, "both_available": both})
+        elif kind == "compare":
+            if all(self.stylist.looks.get(key) for key in ("A", "B")):
+                await self.memory("Compare the two labeled frozen options for my occasion. Give your reasoning, "
+                                  "publish the comparison and show my recommended palette.")
+        elif kind == "occasion":
+            occasion = short_text(msg.get("value", ""), 160)
+            self.stylist.set_preferences(occasion, self.stylist.preference)
+            await self.memory(f"My occasion is now {occasion!r}. Reconsider the saved options if available.")
+        elif kind == "clear":
+            for slot in ("A", "B"):
+                self.stylist.set_look(slot, None)
+            await self.memory("I cleared both options. Disregard their images and conclusions until I capture new ones.",
+                              complete=False, photos=False)
+        else:
+            raise BadInput
+
+    async def from_browser(self):
+        # A small token bucket permits jitter while bounding charged audio duration.
+        balance, last = 12_800.0, time.monotonic()
+        sync_deadline = last + 12
+        while True:
+            if self.synced:
+                msg = await self.ws.receive()
+            else:
+                # Media already in flight at GoAway belongs to the previous turn.
+                # The ordered sync message is the boundary for the new stream.
+                async with asyncio.timeout_at(sync_deadline):
+                    msg = await self.ws.receive()
+            if msg["type"] == "websocket.disconnect":
+                raise WebSocketDisconnect
+            packet = msg.get("bytes")
+            if packet is None:
+                control = parse_control(msg.get("text", ""))
+                if self.synced or control.get("type") in {"sync", "end"}:
+                    await self.control(control)
+                continue
+            if not self.synced:
+                continue
+            if not packet:
+                raise BadInput
+            now = time.monotonic()
+            media = packet[1:]
+            if packet[0] == 1:
+                if not media or len(media) > 6_400 or len(media) % 2:
+                    raise BadInput
+                balance = min(12_800.0, balance + (now - last) * 33_600)
+                last = now
+                if len(media) > balance:
+                    continue
+                balance -= len(media)
+                await self.session.send_realtime_input(audio=types.Blob(data=media, mime_type="audio/pcm;rate=16000"))
+            elif packet[0] == 2 and valid_jpeg(media):
+                if now >= self.last_frame + 1:
+                    self.last_frame = now
+                    await self.session.send_realtime_input(video=types.Blob(data=media, mime_type="image/jpeg"))
+            else:
+                raise BadInput
+
+    async def from_gemini(self):
+        while True:
+            async for msg in self.session.receive():
+                update = msg.session_resumption_update
+                if update:
+                    self.ticket.handle = update.new_handle if update.resumable else None
+                if msg.go_away:
+                    return
+                if msg.tool_call_cancellation:
+                    cancelled = set(msg.tool_call_cancellation.ids or [])
+                    for slot, call in list(self.capture_calls.items()):
+                        if call.id in cancelled:
+                            del self.capture_calls[slot]
+                            request = self.capture_requests.pop(slot, None)
+                            await self.ws.send_json({"type": "capture_cancelled", "slot": slot, "request": request})
+                if msg.tool_call:
+                    for call in msg.tool_call.function_calls or []:
+                        previous_brief = (self.stylist.occasion, self.stylist.preference)
+                        result, event = await self.stylist.handle_tool(call.name, call.args or {})
+                        if event and event.get("type") == "capture_request":
+                            slot = event["slot"]
+                            if self.capture_calls:
+                                await self.answer_call(call, {"captured": False, "reason": "Another capture awaits consent."})
+                            else:
+                                self.capture_calls[slot] = call
+                                self.capture_requests[slot] = secrets.token_urlsafe(8)
+                                await self.ws.send_json({**event, "request": self.capture_requests[slot]})
+                        else:
+                            if event:
+                                await self.ws.send_json(event)
+                                if (event.get("type") == "preferences" and len(self.stylist.looks) == 2
+                                        and previous_brief != (self.stylist.occasion, self.stylist.preference)):
+                                    await self.memory("Reconsider these original options for my updated occasion and preferences.",
+                                                      complete=False)
+                            await self.answer_call(call, result)
+                content = msg.server_content
+                if not content:
+                    continue
+                if content.interrupted:
+                    await self.ws.send_json({"type": "interrupted"})
+                for speaker, trans in (("You", content.input_transcription), ("Chroma", content.output_transcription)):
+                    if trans and trans.text:
+                        await self.ws.send_json({"type": "caption", "speaker": speaker, "text": trans.text})
+                if content.model_turn and not content.interrupted:
+                    for part in content.model_turn.parts or []:
+                        blob = part.inline_data
+                        if blob and (blob.mime_type or "").startswith("audio/pcm") and blob.data:
+                            await self.ws.send_bytes(blob.data)
+                if content.turn_complete:
+                    await self.ws.send_json({"type": "turn_complete"})
+
+    async def run(self):
+        tasks = [asyncio.create_task(self.from_browser()), asyncio.create_task(self.from_gemini())]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def fail(ws, message, code=1011):
+    with suppress(RuntimeError, WebSocketDisconnect, OSError):
+        await ws.send_json({"type": "error", "message": message})
+        await ws.close(code=code)
+
+
+def provider_failure(exc):
+    # Never log the exception text: SDK exceptions may contain complete payloads.
+    code = getattr(exc, "code", None)
+    if not isinstance(code, int):
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+    logger.warning("Gemini Live connection failed (%s, code %s)", type(exc).__name__, code if isinstance(code, int) else "unknown")
+    if code == 429 or code == 1013:
+        return "Gemini Live has reached its Google quota. Try again in a few minutes."
+    if code in {401, 403, 404, 1008}:
+        return "Google did not grant this mirror access to Gemini 4 Live. The host can check its key, project and model access."
+    return "Gemini Live could not connect. Check the host's model access, credentials and network."
+
+
+@router.websocket("/ws/live")
+async def live(ws: WebSocket):
+    global active
+    if not allowed_origin(ws):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    if active >= MAX_SESSIONS:
+        await fail(ws, "All mirrors are in use. Try again in a moment.", 1013)
+        return
+    active += 1
+    ticket = client = None
+    key = ""
+    try:
+        hello = parse_control(await asyncio.wait_for(ws.receive_text(), 8))
+        if hello.get("type") != "start":
+            raise BadInput
+        now = time.monotonic()
+        for key in list(tickets):
+            if tickets[key].deadline <= now and not tickets[key].busy:
+                del tickets[key]
+        key = short_text(hello.get("resume", ""), 100)
+        if key and key in tickets and not tickets[key].busy:
+            ticket = tickets[key]
+        elif key:
+            await fail(ws, "Your fitting session has expired. Start a new session.", 1008)
+            return
+        else:
+            while starts and now - starts[0] >= 600:
+                starts.popleft()
+            if len(starts) >= MAX_STARTS:
+                await fail(ws, "The mirror has reached its session limit. Try again in a few minutes.", 1013)
+                return
+            client = create_client()
+            starts.append(now)
+            key = secrets.token_urlsafe(32)
+            ticket = tickets[key] = Ticket(now + SESSION_SECONDS)
+        ticket.busy = True
+        client = client or create_client()
+        stylist = StylistSession(decision_budget=ticket.decision_budget)
+        async with asyncio.timeout(max(0, ticket.deadline - time.monotonic())):
+            for attempt in range(4):
+                opened = False
+                try:
+                    async with client.aio.live.connect(model=MODEL, config=live_config(ticket.handle)) as session:
+                        if getattr(session, "setup_complete", True) is None:
+                            raise ConfigurationError("Google did not acknowledge the Gemini Live setup. Check the host's model access.")
+                        opened = True
+                        await ws.send_json({"type": "ready", "resume": key, "model": MODEL})
+                        await Stream(ws, session, stylist, ticket).run()
+                except (WebSocketDisconnect, BadInput, EndSession):
+                    raise
+                except Exception as exc:
+                    if isinstance(exc, APIError) and exc.code in {401, 403, 404, 429}:
+                        raise
+                    if not opened and not ticket.handle:
+                        raise
+                    if not opened:
+                        ticket.handle = None
+                if attempt == 3:
+                    break
+                await ws.send_json({"type": "reconnecting"})
+                await asyncio.sleep(min(2, 0.4 * (attempt + 1)))
+            await fail(ws, "Gemini Live lost its connection. Please start another session.")
+    except ConfigurationError as exc:
+        await fail(ws, str(exc))
+    except EndSession:
+        tickets.pop(key, None)
+        with suppress(RuntimeError, WebSocketDisconnect, OSError):
+            await ws.close(code=1000)
+    except BadInput:
+        await fail(ws, "The mirror received an invalid media or control message.", 1008)
+    except TimeoutError:
+        await fail(ws, "This fitting session has timed out. Start a new session to continue.", 1000)
+    except WebSocketDisconnect:
+        pass
+    except Exception as exc:
+        await fail(ws, provider_failure(exc))
+    finally:
+        if ticket:
+            ticket.busy = False
+        active -= 1
+        if client:
+            with suppress(Exception):
+                await client.aio.aclose()

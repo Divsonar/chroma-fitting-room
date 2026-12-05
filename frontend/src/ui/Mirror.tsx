@@ -1,0 +1,228 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import useMirror from '../live/useMirror';
+import { Aperture, Icon } from './Icons';
+import './mirror.css';
+
+const studioStudy = new URL('./assets/studio-study.webp', import.meta.url).href;
+const studioPalette = [
+  { name: 'Oxblood', hex: '#652D32' }, { name: 'Espresso', hex: '#48332D' },
+  { name: 'Camel', hex: '#B08B65' }, { name: 'Oat', hex: '#D4BE9E' },
+  { name: 'Ivory', hex: '#EAE0CC' },
+];
+const prompts = [
+  'Which glasses work best with this outfit?',
+  'What color would pair well with this jacket?',
+  'Which look would you choose for a formal dinner?',
+];
+const statusText = {
+  idle: 'On standby', requesting: 'Waiting for permission', connecting: 'Connecting to Gemini',
+  listening: 'Listening', speaking: 'Chroma is speaking', reconnecting: 'Reconnecting',
+  ended: 'Session ended', error: 'Session unavailable',
+};
+type Slot = 'A' | 'B';
+type ModalName = 'consent' | 'guide' | 'clear' | 'occasion' | null;
+
+function Modal({ title, children, onClose }: { title: string; children: ReactNode; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current!;
+    const previous = document.activeElement;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+  }, []);
+  return <dialog ref={ref} className="ch-dialog" aria-labelledby="ch-dialog-title"
+    onCancel={event => { event.preventDefault(); onClose(); }}
+    onClick={event => { if (event.target === event.currentTarget) {
+      const box = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) onClose();
+    } }}>
+    <div className="dialog-top"><Aperture size={32}/><button aria-label="Close dialog" onClick={onClose} className="icon-control"><Icon name="close"/></button></div>
+    <h2 id="ch-dialog-title">{title}</h2>{children}
+  </dialog>;
+}
+
+function Waveform({ level }: { level: number }) {
+  const amplitudes = [3, 6, 10, 5, 13, 17, 7, 11, 18, 9, 13, 6, 11, 16, 8, 5, 9, 5, 3];
+  return <span className="waveform" aria-hidden="true">{amplitudes.map((amp, index) =>
+    <i key={index} style={{height: (2 + amp * Math.min(1, Math.max(0, level) * 2)) + 'px'}}/>
+  )}</span>;
+}
+
+function IconButton({ name, label, onClick, pressed, disabled }: { name: string; label: string; onClick: () => void; pressed?: boolean; disabled?: boolean }) {
+  return <button type="button" className="icon-control" onClick={onClick} disabled={disabled}
+    aria-label={label} aria-pressed={pressed} title={label}><Icon name={name} size={18}/></button>;
+}
+
+export default function Mirror() {
+  const mirror = useMirror();
+  const { status, looks, stream } = mirror;
+  const live = status === 'listening' || status === 'speaking';
+  const inSession = live || status === 'connecting' || status === 'requesting' || status === 'reconnecting';
+  const hasVideo = !!stream && mirror.cameraOn && inSession;
+  const video = useRef<HTMLVideoElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
+  const [modal, setModal] = useState<ModalName>(null);
+  const [voiceCapture, setVoiceCapture] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [promptIndex, setPromptIndex] = useState(0);
+  const [occasionInput, setOccasionInput] = useState('');
+  const [full, setFull] = useState(false);
+  const count = Number(!!looks.A) + Number(!!looks.B);
+  const palette = mirror.palette.length ? mirror.palette : inSession ? [] : studioPalette;
+  const editorial = !mirror.palette.length && !inSession;
+
+  useEffect(() => {
+    const element = video.current!;
+    element.srcObject = stream;
+    if (stream) void element.play().catch(() => {});
+    return () => { element.srcObject = null; };
+  }, [stream]);
+  useEffect(() => {
+    const update = () => setFull(document.fullscreenElement === stage.current);
+    document.addEventListener('fullscreenchange', update);
+    return () => document.removeEventListener('fullscreenchange', update);
+  }, []);
+  useEffect(() => {
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(''), 5000);
+    return () => clearTimeout(timeout);
+  }, [notice]);
+
+  function begin() {
+    setVoiceCapture(false);
+    setNotice('');
+    setModal('consent');
+  }
+  function start() {
+    setModal(null);
+    void mirror.start({voiceCapture}).catch(() => setNotice('The session could not start. Check camera and microphone access and try again.'));
+  }
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else if (stage.current?.requestFullscreen) await stage.current.requestFullscreen();
+      else setNotice('Full-screen mode is unavailable in this browser.');
+    } catch { setNotice('Full-screen mode is unavailable in this browser.'); }
+  }
+  function save() {
+    setNotice(mirror.saveLooks() ? 'Looks saved on this device.' : 'Your browser could not save these looks.');
+  }
+  function openOccasion() {
+    setOccasionInput(mirror.occasion);
+    setModal('occasion');
+  }
+  const stateLabel = live && mirror.muted && status === 'listening' ? 'Microphone muted' : statusText[status];
+  const transmission = !live ? (inSession ? 'Connecting' : 'Camera off')
+    : mirror.cameraOn ? (mirror.muted ? 'Sharing camera' : 'Sharing camera + mic') : mirror.muted ? 'Sharing paused' : 'Sharing mic only';
+
+  return <div className="chroma">
+    <header className="masthead"><div className="mast-inner">
+      <a className="wordmark" href="#fitting-room" aria-label="Chroma fitting room"><Aperture size={33}/>CHROMA</a>
+      <nav aria-label="Studio navigation"><a className="nav-current" href="#fitting-room" aria-current="page"><span/>Fitting room</a>
+        <button onClick={() => setModal('guide')}>Session guide <Icon name="diagonal" size={13}/></button></nav>
+    </div></header>
+    <main id="fitting-room">
+      <div className="intro"><div><div className="eyebrow intro-label"><i/>Personal styling studio</div>
+        <h1>The fitting <em>room.</em></h1></div>
+        <div className="intro-note"><Icon name="audio" size={22}/><span>Powered by Gemini Live</span></div>
+      </div>
+      <div className="workbench">
+        <div className="mirror-column">
+          <div ref={stage} className={'mirror-frame' + (full ? ' is-full' : '')}>
+            <section className="stage" aria-label="Fitting room mirror">
+              {!inSession && <img className="studio-image" src={studioStudy} alt="Studio portrait of a woman wearing tortoiseshell glasses and a burgundy jacket" fetchPriority="high"/>}
+              <video ref={video} playsInline muted autoPlay aria-label="Your live camera preview"
+                className={'camera-view' + (hasVideo ? ' visible' : '') + (mirror.facingMode === 'user' ? ' reflected' : '')}/>
+              {!inSession && <div aria-hidden="true" className="image-shade"/>}
+              <div className="stage-top"><span className={'transmission' + (live && (mirror.cameraOn || !mirror.muted) ? ' transmitting' : '')}><i/>{transmission}</span>
+                {document.fullscreenEnabled && <button type="button" onClick={() => void toggleFullscreen()} className="full-control" title={full ? 'Exit full screen' : 'Full screen'} aria-label={full ? 'Exit full screen' : 'Full screen'}><Icon name="expand" size={17}/></button>}
+              </div>
+              {!inSession ? <div className="welcome">
+                <span className="photo-label"><span/>Editorial preview</span>
+                <h2>Find what feels<br/><em>like you.</em></h2>
+                <button type="button" className="start-button" onClick={begin}><Icon name="audio" size={18}/>Start live session<Icon name="arrow" size={17}/></button>
+              </div> : (!hasVideo && <div className="camera-paused"><Aperture size={45}/><p>{live ? 'Your camera is paused' : stateLabel}</p></div>)}
+              {inSession && mirror.captions && mirror.caption && <div className="caption">{mirror.caption}</div>}
+            </section>
+            <div className="control-bar"><div className="session-state" role="status"><span className={'status-dot' + (live ? ' active' : '')}/>{stateLabel}</div>
+              {inSession && <Waveform level={mirror.level}/>}
+              <div className="media-controls">
+                <IconButton name={mirror.muted || !inSession ? 'micOff' : 'mic'} label={mirror.muted ? 'Unmute microphone' : 'Mute microphone'} pressed={!mirror.muted && live} disabled={!live} onClick={mirror.toggleMute}/>
+                <IconButton name={hasVideo ? 'camera' : 'cameraOff'} label={hasVideo ? 'Turn camera off' : 'Turn camera on'} pressed={hasVideo} disabled={!live} onClick={mirror.toggleCamera}/>
+                <IconButton name="cc" label={mirror.captions ? 'Hide captions' : 'Show captions'} pressed={mirror.captions} onClick={mirror.toggleCaptions}/>
+                {mirror.canSwitchCamera && live && <IconButton name="switch" label="Switch camera" onClick={mirror.switchCamera}/>}
+                {inSession && <button className="end-button" type="button" onClick={mirror.end}><Icon name="stop" size={14}/> End</button>}
+              </div>
+            </div>
+          </div>
+          {mirror.error && <p className="session-error" role="alert">{mirror.error}</p>}
+          <div className="prompt-strip"><span className="prompt-icon"><Icon name="audio" size={21}/></span>
+            <div><span className="eyebrow">Try saying</span><p>“{prompts[promptIndex]}”</p></div>
+            <button type="button" onClick={() => setPromptIndex((promptIndex + 1) % prompts.length)} className="next-prompt" title="Next suggestion" aria-label="Next suggestion"><Icon name="arrow" size={17}/></button>
+          </div>
+        </div>
+        <aside className="notes" aria-label="Styling notes">
+          <section className="look-section"><div className="section-eyebrow"><span className="eyebrow"><Icon name="stack" size={14}/>Look memory</span><span className="count">{count} / 2</span></div>
+            <h2>The comparison</h2><p className="section-description">Capture two looks to compare them side by side.</p>
+            <div className="look-grid">{(['A','B'] as Slot[]).map(slot => <button key={slot} type="button"
+              title={live ? (looks[slot] ? 'Replace look ' : 'Capture look ') + slot : 'Start a live session to capture looks'}
+              aria-label={(looks[slot] ? 'Replace look ' : 'Capture look ') + slot} disabled={!live || !hasVideo} onClick={() => mirror.capture(slot)}
+              className={'look-slot' + (looks[slot] ? ' filled' : '')}>
+              {looks[slot] && <img src={looks[slot].image} alt={looks[slot].label || 'Captured look ' + slot}/>}
+              <span className="slot-label">Look {slot}</span><span className="slot-plus"><Icon name="plus" size={18}/></span>
+            </button>)}</div>
+            {count > 0 && <div className="look-actions"><button type="button" className="small-button" disabled={!live || count < 2} onClick={mirror.compare}><Icon name="compare" size={14}/>Compare</button>
+              <button type="button" className="text-action" onClick={save}><Icon name="save" size={14}/>Save</button>
+              <button type="button" className="text-action" onClick={() => setModal('clear')}>Clear</button></div>}
+          </section>
+          <section className="palette-section"><div className="section-eyebrow"><span className="eyebrow"><Icon name="light" size={14}/>Color notes</span>
+            {editorial && <span className="sample-tag">Studio sample</span>}</div>
+            <h2>Your palette</h2>
+            {palette.length ? <><div className="palette">{palette.map((color, index) => <div className="color-chip" key={color.hex + index}>
+              <span style={{backgroundColor: /^#[0-9a-f]{6}$/i.test(color.hex) ? color.hex : 'transparent'}}/><strong>{color.name}</strong><small>{color.hex.toUpperCase()}</small>
+            </div>)}</div><p className="palette-context">{editorial ? 'Colors from the editorial preview. Your own palette appears during a session.' : 'Approximate colors in the current light. ' + mirror.lighting}</p></>
+              : <p className="section-description">{mirror.lighting || 'Show your outfit and ask which colors work together.'}</p>}
+          </section>
+          <section className="stylist-section"><div className="section-eyebrow"><span className="eyebrow"><Icon name="spark" size={15}/>Stylist’s note</span>
+            {live && <button className="text-action" type="button" onClick={openOccasion}><Icon name="edit" size={13}/>Occasion</button>}</div>
+            {mirror.occasion && <p className="occasion">For {mirror.occasion}</p>}
+            <p className={'stylist-note' + (mirror.recommendation ? ' has-note' : '')}>{mirror.recommendation || 'Your stylist’s observations will appear here as you explore.'}</p>
+            {mirror.choice && <p className="choice">{mirror.choice === 'insufficient' ? 'More detail needed' : mirror.choice === 'both' ? 'Both looks work' : 'Recommended · Look ' + mirror.choice}</p>}
+            {mirror.source === 'Gemini Live' && mirror.choice && <p className="confidence">Gemini Live</p>}
+            {mirror.source === 'Gemini Decisions' && mirror.confidence !== null && Number.isFinite(mirror.confidence) && <p className="confidence">Gemini Decisions · {Math.round(mirror.confidence * 100)}% confidence{mirror.evaluatedChoice ? ' for ' + mirror.evaluatedChoice : ''}</p>}
+          </section>
+        </aside>
+      </div>
+      <footer className="studio-footer"><span><Icon name="lock" size={13}/>Camera and mic start with your permission.</span><span>CHROMA <span className="footer-divider">/</span> FITTING STUDIO</span></footer>
+    </main>
+    {notice && <p className="toast" role="status">{notice}</p>}
+    {modal === 'consent' && <Modal title="Step into the mirror." onClose={() => setModal(null)}>
+      <p>Chroma sends your microphone audio and camera frames to Google’s Gemini Live so your stylist can see your outfit and speak with you.</p>
+      <p>Chroma keeps looks in this session. Save keeps snapshots on this device. Starting a session shares any displayed A/B looks with Gemini. The Chroma server does not store recordings.</p>
+      <label className="consent-check"><input type="checkbox" checked={voiceCapture} onChange={e => setVoiceCapture(e.target.checked)}/>
+        <span><strong>Hands-free snapshots</strong>Let Chroma capture a look when I ask aloud. Otherwise, ask me to confirm each voice request.</span></label>
+      <button className="primary-action" onClick={start}><Icon name="camera"/>Continue to camera &amp; mic <Icon name="arrow"/></button>
+    </Modal>}
+    {modal === 'guide' && <Modal title="Session guide" onClose={() => setModal(null)}>
+      <dl className="guide"><dt>Meet your stylist</dt><dd>Start a live session, allow the camera and microphone, and show your outfit in even light. Ask about a color, frame shape, or accessory.</dd>
+      <dt>Remember two looks</dt><dd>Say “Remember this as option A,” swap the item, then ask to capture B. You can also use the two look slots.</dd>
+      <dt>Change the brief</dt><dd>Ask for a comparison or interrupt with a new occasion. Save your favorite looks on this device before leaving.</dd></dl>
+      <button className="primary-action" onClick={() => setModal(null)}>Back to fitting room <Icon name="arrow"/></button>
+    </Modal>}
+    {modal === 'clear' && <Modal title="Clear your looks?" onClose={() => setModal(null)}><p>This removes both looks from the session and any copies saved by Chroma on this device.</p>
+      <div className="dialog-actions"><button className="secondary-action" onClick={() => setModal(null)}>Keep looks</button><button className="primary-action" onClick={() => { mirror.clearLooks(); setModal(null); }}>Clear looks</button></div>
+    </Modal>}
+    {modal === 'occasion' && <Modal title="Dress for the occasion." onClose={() => setModal(null)}>
+      <form onSubmit={e => { e.preventDefault(); if (occasionInput.trim()) mirror.setOccasion(occasionInput.trim()); setModal(null); }}><label className="field-label" htmlFor="occasion">Your occasion or styling goal</label>
+      <input className="occasion-input" id="occasion" value={occasionInput} onChange={e => setOccasionInput(e.target.value)} placeholder="A formal dinner" maxLength={160} required autoComplete="off"/>
+      <button className="primary-action" disabled={!occasionInput.trim()}>Update occasion <Icon name="arrow"/></button></form>
+    </Modal>}
+    {mirror.pendingCapture && !modal && <Modal title={'Remember look ' + mirror.pendingCapture + '?'} onClose={mirror.declineCapture}>
+      <p>Capture the current camera frame as look {mirror.pendingCapture} for this comparison.</p>
+      <div className="dialog-actions"><button className="secondary-action" onClick={mirror.declineCapture}>Skip</button><button className="primary-action" onClick={mirror.confirmCapture}>Capture look {mirror.pendingCapture}</button></div>
+    </Modal>}
+  </div>;
+}
