@@ -97,6 +97,7 @@ function eyewear(m: Materials, sunglasses: boolean) {
 
 function cap(m: Materials) {
   const out = group()
+  const crownSegments = 56
   const crown: Sample = (u, v) => {
     const az = TAU * u, a = 0.006 + (1 - v) * (Math.PI * 0.49)
     const radial = Math.pow(Math.sin(a), 0.88)
@@ -105,7 +106,7 @@ function cap(m: Materials) {
       0.049 + 0.73 * Math.pow(Math.cos(a), 0.85) - 0.045 * Math.cos(az) * radial,
       -0.115 + 0.787 * radial * Math.cos(az) * panel - 0.088 * v)
   }
-  piece(out, surface(56, 17, crown), m.ivory)
+  piece(out, surface(crownSegments, 17, crown), m.ivory)
   for (let panel = 0; panel < 6; panel++) {
     const a = (panel + 0.5) / 6
     pipe(out, m.thread, t => crown(a, t), 0.007, 18)
@@ -115,17 +116,41 @@ function cap(m: Materials) {
   }
   oval(out, m.ivory, [0, 0.792, -0.201], [0.073, 0.048, 0.073])
   const hem = (t: number, h: number) => { const p = crown(t, 0); p.y += h; return p }
-  pipe(out, m.thread, t => hem(t, 0.018), 0.012, 56, true)
-  pipe(out, m.navy, t => hem(t, -0.009), 0.020, 56, true)
-  const bill: Sample = (u, v) => {
-    const x = (u * 2 - 1) * 0.788
-    const root = Math.sqrt(Math.max(0.0001, 1 - (2 * u - 1) ** 2))
-    const zBack = 0.002 + 0.49 * root, zFront = 0.107 + 0.999 * root
-    return vec(x, 0.018 - 0.167 * (x / 0.79) ** 2 - 0.046 * v + 0.028 * Math.sin(v * Math.PI), zBack + (zFront - zBack) * v)
+  pipe(out, m.thread, t => hem(t, 0.018), 0.012, crownSegments, true)
+  pipe(out, m.navy, t => hem(t, -0.009), 0.020, crownSegments, true)
+
+  // Work in the crown's local coordinates. The back of the visor follows
+  // the actual polygonal hem, including the straight spans between vertices.
+  const halfSpan = 12
+  const billSegments = 4 * halfSpan
+  const ring = Array.from({ length: crownSegments }, (_, i) => crown(i / crownSegments, 0))
+  const attachment = (u: number) => {
+    const station = crownSegments + (2 * u - 1) * halfSpan
+    const i = Math.floor(station)
+    return ring[i % crownSegments].clone().lerp(ring[(i + 1) % crownSegments], station - i)
   }
-  piece(out, surface(38, 8, (u, v) => bill(1 - u, v)), m.ivory)
+  const bill: Sample = (u, v) => {
+    const seam = attachment(u)
+    const angle = (u - 0.5) * Math.PI
+    const x = 0.788 * Math.sin(angle), reach = Math.cos(angle)
+    // Retain the bill's wide, dipped leading edge. At the temples it rolls
+    // back up to the binding instead of dropping away from the crown.
+    const drop = -0.028 - 0.167 * (x / 0.79) ** 2
+    const y = THREE.MathUtils.lerp(seam.y - 0.012, drop, THREE.MathUtils.smoothstep(reach, 0, 0.36))
+    seam.lerp(vec(x, y, 0.107 + 0.999 * reach), v)
+    seam.y += 0.028 * Math.sin(Math.PI * v) * reach
+    return seam
+  }
+  piece(out, surface(billSegments, 8, (u, v) => bill(1 - u, v)), m.ivory)
   const underside = (u: number, v: number) => { const p = bill(u, v); p.y -= 0.027; return p }
-  piece(out, surface(38, 6, underside), m.navy)
+  piece(out, surface(billSegments, 8, underside), m.navy)
+  // Bind the two faces all around the edge, including the two short returns
+  // at the temples. These pieces are batched under the same animated cap.
+  const edge = (p: THREE.Vector3, depth: number) => { p.y -= 0.027 * depth; return p }
+  piece(out, surface(billSegments, 1, (u, depth) => edge(bill(u, 0), depth)), m.navy)
+  piece(out, surface(billSegments, 1, (u, depth) => edge(bill(1 - u, 1), depth)), m.thread)
+  piece(out, surface(8, 1, (v, depth) => edge(bill(0, 1 - v), depth)), m.thread)
+  piece(out, surface(8, 1, (v, depth) => edge(bill(1, v), depth)), m.thread)
   pipe(out, m.thread, t => { const p = bill(t, 1); p.y -= 0.012; return p }, 0.016, 40)
   for (const lane of [0.67, 0.82, 0.92]) pipe(out, m.thread, t => {
     const p = bill(0.015 + t * 0.97, lane); p.y += 0.003; return p
