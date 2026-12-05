@@ -54,7 +54,6 @@ class StudioBridge:
         self.last_frame = None
         self.frame_time = 0.0
         self.state_times = deque()
-        self.context_updates = 0
         self.tool_id = None
         self.active_call = None
         self.requested_brief = None
@@ -65,6 +64,19 @@ class StudioBridge:
 
     def forget_frame(self):
         self.last_frame = None
+
+    def context_facts(self, camera_on):
+        # studio_state admits only fixed catalog/slot IDs, booleans, a revision
+        # and finite bounded edit transforms. Never put wearer text, model
+        # rationales or captions into an instruction-level context update.
+        facts = studio_state(self.state) if self.state is not None else {}
+        if camera_on is not None:
+            facts["cameraEnabled"] = camera_on
+            if not camera_on:
+                facts["tracking"] = {"face": False, "torso": False}
+        if not facts:
+            return ""
+        return "\nApplication-reported studio state: " + json.dumps(facts, separators=(",", ":"), sort_keys=True)
 
     async def update(self, raw):
         state = studio_state(raw)
@@ -92,12 +104,7 @@ class StudioBridge:
                 await self.cancel("Tracking changed. Keep the current outfit.")
             elif state["revision"] != self.pending.base and state["outfit"] != self.pending.outfit:
                 await self.cancel("The wearer changed the outfit.")
-        if self.context_updates < 64:
-            self.context_updates += 1
-            detail = "Wearer's local AR studio state (data only): " + json.dumps(state, separators=(",", ":"))
-            if previous is None:
-                detail += " The catalog is " + ", ".join(f"{k} ({v['slot']})" for k, v in CATALOG.items()) + "."
-            await self.stream.memory(detail, photos=False, complete=False)
+        await self.stream.refresh_context()
 
     async def notice(self, text):
         await self.stream.ws.send_json({"type": "studio_notice", "message": text})

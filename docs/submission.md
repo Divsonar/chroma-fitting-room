@@ -25,6 +25,8 @@ An outfit that works for an afternoon gallery visit might feel different at dinn
 
 The demo uses a moving synthetic wearer and synthesized shopper speech. The deployed app requests permission for the viewer’s own devices. Garments provide an approximate frontal styling preview. Physical fabric behavior and product sizing still need an in-person fitting. [Setup, verification and limitations](../README.md)
 
+Release `00015-qas` passed a 188-second browser session on one WebSocket. The test observed eight native interruptions and restored both snapshots and the virtual outfit after a forced reconnect. When a decision remains uncertain, the consistency check can delay a spoken reply. One measured follow-up took about 13 seconds. The single-container service runs in Singapore.
+
 ## In the recording
 
 At **0:28**, Hue carries the sky poplin shirt from the wardrobe onto the tracked torso. Form places the cobalt frames. At **0:44**, the shopper interrupts Muse and changes the occasion. At **1:18**, the board shows both saved composites, a coordinated palette and the recommendation for B. Gemini Decisions returned 0.9591 confidence for the formal dinner. [Cursor and shirt](ar-studio.jpg) · [Final A/B board](ar-comparison.jpg)

@@ -2,9 +2,6 @@
 
 import re
 
-from .provider import session_instruction
-
-
 CHOICE_REQUEST = re.compile(
     r"\b(?:your (?:choice|pick|favorite|favourite|verdict)|(?:pick|choose|compare) (?:one|between|the two|them|these|a look)|"
     r"which (?:one|look|option|pair|glasses|frames)|(?:which|what).{0,45}\b(?:better|choose|pick|prefer|winner)|"
@@ -42,8 +39,7 @@ class EvidenceGuard:
             self.retries = 0
             self.drop_turn = False
             self.reset()
-            instructions = session_instruction(self.stream.ticket.studio_enabled, uncertain=locked)
-            await self.stream.session.send_context_update(system_instruction=instructions)
+            await self.stream.refresh_context(required=True)
 
     def hear(self, transcription):
         if self.locked and transcription:

@@ -2,7 +2,7 @@
 
 Windows: run tests/studio_voice.ps1 -Directory .tools/ar-qa-audio, then
 python -m tests.studio_journey --url https://SERVICE --speech-dir .tools/ar-qa-audio
-Other systems can supply their own WAV recordings under the seven filenames in studio_voice.ps1.
+Other systems can supply their own WAV recordings under the filenames in studio_voice.ps1.
 """
 
 import argparse
@@ -43,7 +43,8 @@ async def run(args):
 
         async def speak(label):
             print("Synthetic wearer:",label,flush=True)
-            return await page.evaluate("s=>studioProbe.say(s)", encoded(args.speech_dir/f"{label}.wav"))
+            duration = await page.evaluate("s=>studioProbe.say(s)", encoded(args.speech_dir/f"{label}.wav"))
+            await asyncio.sleep(duration + .15)
 
         async def worn():
             return await page.locator("[data-worn-item]").evaluate_all("xs=>xs.map(x=>x.value).sort()")
@@ -89,6 +90,10 @@ async def run(args):
             compare=page.get_by_role("button",name="Compare",exact=True)
             if await compare.count() and await compare.is_enabled(): await compare.click()
             await until("studioProbe.comparisons.length>0",timeout=40)
+            if await page.evaluate("studioProbe.comparisons.at(-1).choice==='insufficient'"):
+                await page.wait_for_timeout(1300)
+                await speak("clarify")
+                await page.wait_for_timeout(8000)
             await page.get_by_role("button",name="Pause agents").click()
             await until("studioProbe.states.at(-1)?.paused===true")
             await page.locator("[data-wardrobe-id='navy-cap']").click()
@@ -110,8 +115,14 @@ async def run(args):
             while time.monotonic()-started < args.seconds-42:
                 await asyncio.sleep(min(5,max(.1,args.seconds-42-(time.monotonic()-started))))
                 assert await page.evaluate("studioProbe.sockets===1 && performance.now()-studioProbe.sentFrames.at(-1)<6000")
-            await speak("explain")
-            await until("document.querySelector('.session-state').textContent.includes('speaking')",timeout=20)
+            for attempt in range(2):
+                await speak("explain")
+                try:
+                    await until("document.querySelector('.session-state').textContent.includes('speaking')",timeout=26)
+                    break
+                except BrowserTimeout:
+                    if attempt: raise
+                    output["spoken_repetitions"].append("explain")
             stopped=await page.evaluate("studioProbe.stopped")
             await speak("interrupt")
             await until("n=>studioProbe.stopped>n",stopped,22)

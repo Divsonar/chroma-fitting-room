@@ -19,7 +19,7 @@ from google.genai.errors import APIError
 from backend.stylist import DecisionBudget, StylistSession
 from backend.stylist.studio import CATALOG, short
 from backend.stylist.studio_bridge import StudioBridge, StudioBudget
-from .provider import MODEL, ConfigurationError, create_client, live_config
+from .provider import MODEL, ConfigurationError, create_client, live_config, session_instruction
 from .comparison import ComparisonTurns
 from .evidence import EvidenceGuard
 
@@ -132,6 +132,25 @@ class Stream:
         self.palette_revision = None
         self.palette_priority = 0
         self.studio = StudioBridge(self, ticket.studio_budget)
+        self.camera_on = None
+        self.context_lock = asyncio.Lock()
+        self.passive_context_updates = 0
+        self.last_instruction = session_instruction(ticket.studio_enabled)
+
+    async def refresh_context(self, *, required=False):
+        # Camera controls and confidence changes can arrive on different tasks.
+        # Compose after acquiring the lock so an older write cannot undo a newer one.
+        async with self.context_lock:
+            studio = self.ticket.studio_enabled
+            instruction = session_instruction(studio, uncertain=self.evidence.locked)
+            if studio:
+                instruction += self.studio.context_facts(self.camera_on)
+            if instruction == self.last_instruction or (not required and self.passive_context_updates >= 64):
+                return
+            await self.session.send_context_update(system_instruction=instruction)
+            self.last_instruction = instruction
+            if not required:
+                self.passive_context_updates += 1
 
     async def publish_palette(self, event):
         if not event:
@@ -251,9 +270,13 @@ class Stream:
                 raise BadInput
             if not msg["on"]:
                 self.studio.forget_frame()
-            description = ("I turned the camera on." if msg["on"] else
-                           "I paused the camera. You can discuss saved options; ask me to turn the camera on for a current view.")
-            await self.memory(description, complete=False, photos=False)
+            if self.ticket.studio_enabled:
+                self.camera_on = msg["on"]
+                await self.refresh_context()
+            else:
+                description = ("I turned the camera on." if msg["on"] else
+                               "I paused the camera. You can discuss saved options; ask me to turn the camera on for a current view.")
+                await self.memory(description, complete=False, photos=False)
         elif kind == "snapshot":
             slot = msg.get("slot")
             if slot not in ("A", "B"):

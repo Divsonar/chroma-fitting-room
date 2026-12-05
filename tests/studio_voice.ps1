@@ -10,7 +10,8 @@ try {
         glasses = "Muse, put the silver panto glasses from the wardrobe on my face now."
         casual = "Actually, I'm dressing for a casual outdoor cafe. Put the sand chore jacket on me now."
         alternative = "Replace my glasses with the cobalt acetate frames, please."
-        explain = "Why does this combination work for a casual cafe? Explain the colors and the fabrics."
+        explain = "Muse, describe the color and material of the virtual jacket and glasses that are on my mirror now. How do they work together?"
+        clarify = "For the cafe, I specifically prefer warm sand canvas and bold blue glasses. Please remember that preference."
         interrupt = "Wait. Which glasses am I wearing in the virtual preview now?"
         recall = "Which virtual items are currently on my mirror, and what occasion did we discuss?"
     }

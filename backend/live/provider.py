@@ -6,7 +6,7 @@ from google import genai
 from google.genai import types
 
 from backend.stylist import SYSTEM_INSTRUCTION, TOOL_DECLARATIONS, UNCERTAIN_INSTRUCTION
-from backend.stylist.studio import STUDIO_INSTRUCTION, STUDIO_TOOLS
+from backend.stylist.studio import CATALOG, STUDIO_INSTRUCTION, STUDIO_TOOLS
 
 
 MODEL = "gemini-4-live"
@@ -39,6 +39,7 @@ def session_instruction(studio: bool, uncertain: bool = False) -> str:
     sections = [SYSTEM_INSTRUCTION]
     if studio:
         sections.append(STUDIO_INSTRUCTION)
+        sections.append("Studio catalog: " + ", ".join(f"{key} ({item['slot']})" for key, item in CATALOG.items()) + ".")
     if uncertain:
         sections.append(UNCERTAIN_INSTRUCTION)
     return "\n".join(sections)

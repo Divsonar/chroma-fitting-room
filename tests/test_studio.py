@@ -46,13 +46,51 @@ class StudioProtocol(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Muse", configs[0].system_instruction)
 
     async def test_uncertainty_lock_keeps_the_native_studio_instruction(self):
-        baseline = live_config(studio=True).system_instruction
+        baseline = self.remote.send_context_update.await_args.kwargs["system_instruction"]
         await self.stream.evidence.set_locked(True)
         locked = self.remote.send_context_update.await_args.kwargs["system_instruction"]
         self.assertIn(STUDIO_INSTRUCTION, locked)
         self.assertIn(UNCERTAIN_INSTRUCTION, locked)
         await self.stream.evidence.set_locked(False)
         self.assertEqual(self.remote.send_context_update.await_args.kwargs["system_instruction"], baseline)
+
+    async def test_passive_changes_use_context_updates_and_preserve_the_current_lock(self):
+        wearer_text = "Custom wearer text must never be included in the system instruction."
+        self.stream.stylist.set_preferences(wearer_text, wearer_text)
+        await self.stream.evidence.set_locked(True)
+        current = state(revision=1, outfit={"top": layer("sky-shirt")})
+        await self.stream.control({"type": "studio_state", **current})
+        await self.stream.control({"type": "camera", "on": False})
+        instruction = self.remote.send_context_update.await_args.kwargs["system_instruction"]
+        self.assertIn(STUDIO_INSTRUCTION, instruction)
+        self.assertIn(UNCERTAIN_INSTRUCTION, instruction)
+        self.assertNotIn(wearer_text, instruction)
+        facts = json.loads(instruction.split("Application-reported studio state: ")[1])
+        self.assertEqual(facts["outfit"], current["outfit"])
+        self.assertEqual(facts["tracking"], {"face": False, "torso": False})
+        self.assertFalse(facts["cameraEnabled"])
+        count = self.remote.send_context_update.await_count
+        await self.stream.control({"type": "camera", "on": False})
+        await self.stream.control({"type": "studio_state", **current})
+        self.assertEqual(self.remote.send_context_update.await_count, count)
+        await self.stream.control({"type": "camera", "on": True})
+        await self.stream.evidence.set_locked(False)
+        latest = self.remote.send_context_update.await_args.kwargs["system_instruction"]
+        self.assertNotIn(UNCERTAIN_INSTRUCTION, latest)
+        self.assertIn('"cameraEnabled":true', latest)
+        self.assertIn('"itemId":"sky-shirt"', latest)
+        self.remote.send_client_content.assert_not_awaited()
+
+    async def test_legacy_camera_controls_keep_the_existing_user_turn_contract(self):
+        stream = Stream(AsyncMock(), self.remote, StylistSession(), Ticket(500))
+        self.remote.reset_mock()
+        await stream.control({"type": "sync"})
+        await stream.control({"type": "camera", "on": False})
+        self.remote.send_context_update.assert_not_awaited()
+        self.remote.send_client_content.assert_awaited_once()
+        kwargs = self.remote.send_client_content.await_args.kwargs
+        self.assertFalse(kwargs["turn_complete"])
+        self.assertIn("paused the camera", kwargs["turns"].parts[0].text)
 
     def test_bounded_and_atomic_actions(self):
         fitted = state(outfit={"eyewear": layer("silver-frames")})
