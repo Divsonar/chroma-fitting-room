@@ -1,39 +1,21 @@
-# CHROMA · The Live 3D Styling Studio
+# CHROMA · The generative fitting mirror
 
-**Technical Developers track · Best Use of Gemini Audio**
+**JustBuildLah · Technical Developers · Best Use of Gemini Audio**
 
-Hold a shirt up to your camera and tell Muse, “Add this shirt to my wardrobe.” CHROMA interprets the garment, fits a wearable 3D template and gives the new piece to the styling team. Ask for a formal dinner look and watch Hue and Form change your moving reflection. Pin two looks to hear what each choice brings to your occasion.
+A shopping decision often changes mid-sentence. CHROMA lets a wearer speak naturally, see a photo of a proposed outfit and refine it while the live camera and conversation continue. [Try the mirror](https://chroma-fitting-room-191432811171.asia-southeast1.run.app/?room=live) · [Public source](https://github.com/Divsonar/chroma-fitting-room)
 
-[Open the public studio](https://chroma-fitting-room-191432811171.asia-southeast1.run.app/?room=live) · [Watch the 3D demo with disclosed synthetic input](https://github.com/Divsonar/chroma-fitting-room/releases/download/v3.0.0/chroma-3d-demo.mp4) · [Explore the Style Orbit](https://chroma-fitting-room-191432811171.asia-southeast1.run.app) · [Public MIT source](https://github.com/Divsonar/chroma-fitting-room)
+The 2-minute 12-second film uses a synthetic wearer and shopper voice. The fitting plays in real time from the public Cloud Run application, including both image waits and the interruption. The navy try-on took 11.9 seconds and the ivory edit took 12.6 seconds. [Watch the submission film](https://github.com/Divsonar/chroma-fitting-room/releases/download/v4.0.0/chroma-generative-mirror.mp4)
 
-## Try it in a minute
+## A fitting in three requests
 
-1. Rotate the navy blazer in the Demo Wardrobe to inspect its depth and sleeves. Start the live session, grant camera and microphone access and step back until your shoulders and wrists are visible.
-2. Hold up a garment in clear light and say “Add this shirt to my wardrobe.” You can also use **Import garment** to choose a photo, the labeled synthetic sample shirt, or a compatible GLB. Return to your normal framing for the fitting.
-3. Try the imported piece, lift an arm and turn. Save A. Say “I’m going to a formal dinner. Put the navy blazer and silver glasses on me.” Save B and ask which look works better.
-4. Interrupt Muse to change your brief. Pause the team to adjust fit yourself. Open the cube on a photo import to change the fabric pattern, color or finish.
+1. **“I’m dressing for a formal dinner. Try the midnight blazer on me.”** Start a live session and approve a still capture. Color and Form can propose details, Fit checks the input and Direction can request a real image job.
+2. **“Actually, make that blazer ivory linen with dark buttons.”** Save the first look to A and the refined look to B. Move the divider to inspect the garment change against the original capture.
+3. **“Which look is darker and more traditional for the dinner?”** Both saved images and the spoken preference go to the comparison. In the film, the wearer interrupts the answer, asks for one sentence, then asks to restore the navy blazer.
 
-## What runs live
+The initial wardrobe has four prepared garment references. You can upload your own or ask Gemini to create a new garment reference. The generated look is labeled and timestamped. The camera remains available throughout.
 
-| Component | Implementation |
-| --- | --- |
-| Muse, the voice | A bidirectional `gemini-4-live` session receives microphone PCM, selected physical camera frames and outfit state. It returns native speech and calls wardrobe tools. |
-| Hue and Form | Two independent, bounded `gemini-decision-1` requests evaluate color and shape. Muse coordinates their visible actions and can make direct edits. Acknowledgements communicate which actions reached the mirror. |
-| Try-on | MediaPipe Face Landmarker and Pose Landmarker Lite run in the browser. Three.js renders ten original GLBs with face and head anchors, weighted shoulders and articulated elbows and sleeves. Eye rims, hat brims, collars and fabric surfaces are geometry. |
-| New garments | Gemini Live reads the selected photo or physical camera garment and calls a structured tool. The browser fits the nearest original mesh and applies the estimated appearance. Compatible GLBs retain their own embedded geometry and materials locally. |
-| A/B memory | Frozen references and the wearer’s brief go to Gemini Decisions. Muse interprets the outcome in the conversation. Weak evidence prompts clarification. |
-| Hosting | One HTTPS Cloud Run service in Singapore serves the app, tracker assets and WebSocket relay. Restricted Gemini credentials come from Secret Manager. The service scales to zero. |
+## What judges hear and see
 
-The demo uses a synthetic wearer and shopper voice. The viewer-facing app requests permission for the viewer’s own devices. Shape and movement are approximations for visual styling. Fabric drape and product sizing still need an in-person fitting. [Setup, verification and limitations](../README.md)
+The voice is native Gemini 4 Live audio from a bidirectional session. The four labeled cursors represent application actions coordinated by that session. Vertex AI runs Virtual Try-On in Singapore for a person and garment pair. Gemini image generation at the global endpoint creates references and edits outfits. The application serves both pathways from the same Cloud Run container. Results depend on what the camera can see and are approximate styling previews.
 
-An independent browser test ran the deployed landmarkers and WebGL renderer against recorded footage of people raising their arms, leaning and turning. It measured wrist, torso and actual skinned cuff movement. A separate real Google session imported two distinct garments, one via voice, and returned 344,642 bytes of native audio. [Verification details](../README.md#verification)
-
-The shoulder regression used the same checked shirt and imported blazer as the film. In the final deployed render the shirt was visible through the front opening and at the cuffs, with zero check-colored pixels across the 5,857 sampled opaque shoulder pixels.
-
-## In the 2:36 film
-
-At **0:33**, the spoken request adds the checked shirt from the camera. Hue asks which colors to emphasize and Form asks about layers. At **0:50**, Muse carries the requested shirt to the wearer after hearing the answer. The browser confirms placement. At **1:25**, the shopper inspects a separately imported forest-green blazer. The shopper interrupts Muse to dress for dinner, and the two saved looks appear together at **2:16**. After clarification, Gemini Decisions recommends B with **0.9221** confidence. The film contains five acknowledged styling plans and preserves the native audio throughout. [Cursor handoff](3d-cursor.jpg) · [Fitted look](3d-studio.jpg) · [A/B result](3d-comparison.jpg)
-
-To try the film’s custom model, download the forest blazer, open **Import garment → 3D model**, choose **Midnight tailored jacket** as the compatible template, and select the file. It appears in the rail as a GLB import. [Download the forest blazer](https://raw.githubusercontent.com/Divsonar/chroma-fitting-room/v3.0.0/docs/forest-dinner-blazer.glb)
-
-Two details illustrate model uncertainty. The optional input transcript shortened “Add this shirt to my wardrobe” to “Add this robe.” The camera import still identified the checked shirt. The palette called the custom forest-green jacket navy. Its embedded material remained green in the mirror.
+[Architecture, privacy, run instructions and test results](../README.md)

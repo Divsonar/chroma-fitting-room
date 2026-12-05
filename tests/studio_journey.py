@@ -65,6 +65,8 @@ async def run(args):
         try:
             await page.goto(origin, wait_until="domcontentloaded")
             await page.get_by_role("link",name="Enter the fitting room").first.click(timeout=25000)
+            await page.get_by_role("button",name="Session guide").click()
+            await page.get_by_role("link",name="Open the 3D fitting studio").click()
             await page.evaluate("""async data=>{
                 const image = new Image(); image.src='data:image/webp;base64,'+data;
                 await image.decode(); studioProbe.image=image;

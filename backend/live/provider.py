@@ -8,6 +8,7 @@ from google.genai import types
 from backend.stylist import SYSTEM_INSTRUCTION, TOOL_DECLARATIONS, UNCERTAIN_INSTRUCTION
 from backend.stylist.studio import CATALOG, STUDIO_INSTRUCTION, STUDIO_TOOLS
 from backend.stylist.wardrobe import import_tool
+from backend.stylist import generative
 
 
 MODEL = "gemini-4-live"
@@ -36,8 +37,8 @@ def create_client() -> genai.Client:
     return genai.Client(vertexai=False, api_key=key, http_options=options)
 
 
-def session_instruction(studio: bool, uncertain: bool = False) -> str:
-    sections = [SYSTEM_INSTRUCTION]
+def session_instruction(studio: bool, uncertain: bool = False, *, digital: bool = False) -> str:
+    sections = [generative.INSTRUCTION if digital else SYSTEM_INSTRUCTION]
     if studio:
         sections.append(STUDIO_INSTRUCTION)
         sections.append("Studio catalog: " + ", ".join(f"{key} ({item['slot']})" for key, item in CATALOG.items()) + ".")
@@ -46,11 +47,13 @@ def session_instruction(studio: bool, uncertain: bool = False) -> str:
     return "\n".join(sections)
 
 
-def live_config(handle: str | None = None, *, studio: bool = False) -> types.LiveConnectConfig:
+def live_config(handle: str | None = None, *, studio: bool = False, digital: bool = False) -> types.LiveConnectConfig:
+    declarations = ([t for t in TOOL_DECLARATIONS if t["name"] in {"remember_preferences","compare_looks","show_palette"}] + generative.TOOLS
+                    if digital else TOOL_DECLARATIONS + (STUDIO_TOOLS + [import_tool()] if studio else []))
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
-        system_instruction=session_instruction(studio),
-        tools=[{"function_declarations": TOOL_DECLARATIONS + (STUDIO_TOOLS + [import_tool()] if studio else [])}],
+        system_instruction=session_instruction(studio, digital=digital),
+        tools=[{"function_declarations": declarations}],
         input_audio_transcription={},
         output_audio_transcription={},
         context_window_compression={"sliding_window": {}},

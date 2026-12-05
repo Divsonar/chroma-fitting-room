@@ -143,7 +143,7 @@ async def browser_test(origin, peer, seconds, channel):
                   return original.apply(this,args);
                 };
               }""")
-            await page.goto(origin + "/?room=live")
+            await page.goto(origin + "/?room=live&studio=3d")
             await page.get_by_role("button", name="Start live session").click()
             await expect(page.get_by_role("dialog")).to_be_visible()
             assert not peer.configs

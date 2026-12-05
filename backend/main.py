@@ -2,11 +2,13 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.staticfiles import StaticFiles
+from backend.generative.router import router as image_router
 from backend.live.router import router
 
 
 app = FastAPI(title="CHROMA", docs_url=None, redoc_url=None, openapi_url=None)
 app.include_router(router)
+app.include_router(image_router)
 
 
 @app.middleware("http")

@@ -106,7 +106,7 @@ def check(camera,seconds,url=None):
             page=ctx.new_page()
             page.route_web_socket('**/ws/live',relay)
             origin=url.rstrip('/') if url else f'http://127.0.0.1:{site.server_port}'
-            page.goto(origin+'/?room=live')
+            page.goto(origin+'/?room=live&studio=3d')
             page.get_by_role('button',name='Start live session').click()
             page.get_by_role('button',name='Continue to camera').click()
             tile=page.locator('[data-wardrobe-id="navy-jacket"]')

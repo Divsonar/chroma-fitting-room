@@ -178,10 +178,14 @@ def configured_key() -> str | None:
     return None
 
 
-async def decide(key: str, looks: dict[str, bytes], occasion: str, preference: str, labels=None) -> Decision:
+async def decide(key: str, looks: dict[str, bytes], occasion: str, preference: str, labels=None,
+                 comparison_criteria: str = "") -> Decision:
     import httpx
 
-    brief = json.dumps({"occasion": occasion, "preference": preference}, ensure_ascii=False)
+    context = {"occasion": occasion, "preference": preference}
+    if comparison_criteria:
+        context["comparison_criteria"] = comparison_criteria
+    brief = json.dumps(context, ensure_ascii=False)
     blocks = [{"type": "text", "text": "Wearer's brief: " + brief}]
     for slot in ("A", "B"):
         blocks.extend([

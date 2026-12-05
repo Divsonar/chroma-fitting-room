@@ -38,7 +38,7 @@ async def journey(args):
         async def ready(id):
             await wait("id=>document.querySelector('[data-wardrobe-id=\"'+id+'\"] img')?.src.startsWith('data:image/')", id)
         try:
-            await page.goto(args.url.rstrip("/")+"/?room=live", wait_until="domcontentloaded")
+            await page.goto(args.url.rstrip("/")+"/?room=live&studio=3d", wait_until="domcontentloaded")
             await page.locator("[data-item-origin=prebuilt]").first.wait_for()
             assert await page.locator("[data-item-origin=prebuilt]").count()==10
             await page.locator('[data-wardrobe-id="white-shirt"]').click()

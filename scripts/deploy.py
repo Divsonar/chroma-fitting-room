@@ -17,7 +17,7 @@ def deploy(args):
         raise SystemExit("Run this script from the repository root with frontend/bun.lock present.")
     runtime = f"chroma-runtime@{args.project}.iam.gserviceaccount.com"
     builder = f"projects/{args.project}/serviceAccounts/chroma-build@{args.project}.iam.gserviceaccount.com"
-    config = ["GEMINI_PROVIDER=" + args.provider, "MAX_LIVE_SESSIONS=3",
+    config = ["GEMINI_PROVIDER=" + args.provider, "GOOGLE_CLOUD_PROJECT=" + args.project, "MAX_LIVE_SESSIONS=3",
               "LIVE_SESSION_SECONDS=480", "LIVE_STARTS_PER_10_MINUTES=12"]
     secrets = []
     if args.provider == "developer":
@@ -25,7 +25,7 @@ def deploy(args):
             raise SystemExit("Supply --secret with the Secret Manager name and version.")
         secrets.append("GEMINI_API_KEY=" + args.secret)
     else:
-        config.extend(["GOOGLE_CLOUD_PROJECT=" + args.project, "GOOGLE_CLOUD_LOCATION=" + args.location])
+        config.append("GOOGLE_CLOUD_LOCATION=" + args.location)
     if args.decisions_secret:
         config.append("CHROMA_ENABLE_DECISIONS=true")
         secrets.append("GEMINI_DECISIONS_API_KEY=" + args.decisions_secret)

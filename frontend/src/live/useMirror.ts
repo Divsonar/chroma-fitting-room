@@ -3,6 +3,8 @@ import { cameraConstraints, getFrame, imageData, MirrorAudio, packet } from "./m
 import type { FacingMode, Slot } from "./media";
 import type { StudioBridge, StudioClientMessage, StudioEvent } from "../studio/contracts";
 import { itemById } from "../studio/contracts";
+import { GenerativeSession } from "./generative";
+import type { GenerativeEvent } from "./generative";
 
 export type { Slot } from "./media";
 export type Status = "idle" | "requesting" | "connecting" | "listening" | "speaking" | "reconnecting" | "ended" | "error";
@@ -12,6 +14,7 @@ type Looks = Record<Slot, Look | null>;
 type StartOptions = { voiceCapture?: boolean };
 type ServerMessage =
   | StudioEvent
+  | GenerativeEvent
   | { type: "ready"; resume: string; model: string }
   | { type: "reconnecting" | "interrupted" | "turn_complete" | "wearer_speaking" }
   | { type: "caption"; speaker: string; text: string }
@@ -20,12 +23,13 @@ type ServerMessage =
   | { type: "palette"; colors: Swatch[]; lighting: string; source?: string }
   | { type: "comparison" | "comparison_preview"; choice: string; reason: string; source: string; confidence?: number; evaluatedChoice?: string }
   | { type: "comparison_pending"; keepPalette?: boolean }
-  | { type: "comparison_cancelled" }
+  | { type: "comparison_cancelled"; clear?: boolean }
   | { type: "comparison_unavailable"; message: string }
   | { type: "preferences"; preference: string; occasion: string }
   | { type: "error"; message: string };
 
 type State = {
+  generationToken: string | null; generationError: string | null;
   status: Status; stream: MediaStream | null; muted: boolean; cameraOn: boolean;
   canSwitchCamera: boolean; facingMode: FacingMode; level: number; caption: string;
   error: string | null; looks: Looks; palette: Swatch[]; lighting: string;
@@ -66,6 +70,7 @@ function mediaError(error: unknown): string {
 
 class Mirror {
   state: State = {
+    generationToken: null, generationError: null,
     status: "idle", stream: null, muted: false, cameraOn: false, level: 0, facingMode: "user",
     canSwitchCamera: false, caption: "", captions: false, error: null, looks: loadLooks(),
     palette: [], paletteSource: null, comparisonPending: false, lighting: "", occasion: "", voiceCapture: false, pendingCapture: null, ...emptyComparison,
@@ -95,6 +100,12 @@ class Mirror {
   private voiceRequest: string | null = null;
   private staged: Partial<Record<Slot, { id: number; look: Look }>> = {};
   private studio: StudioBridge | null = null;
+  readonly digital = new GenerativeSession(data => {
+    if (!this.active()) return false;
+    this.send(data);
+    return true;
+  });
+  captureFrame = () => this.active() && this.state.cameraOn ? getFrame(this.video) : null;
   bindStudio = (studio: StudioBridge) => {
     this.studio = studio;
     return () => { if (this.studio === studio) this.studio = null; };
@@ -117,6 +128,7 @@ class Mirror {
     if (this.active() && this.socket!.bufferedAmount < 96_000) this.socket!.send(packet(type, bytes));
   }
   private release() {
+    this.digital.reset();
     this.generation++;
     this.ready = false;
     for (const n of [this.frameTimer, this.meterTimer, this.connectTimer, this.retryTimer, this.confirmTimer]) window.clearTimeout(n);
@@ -145,7 +157,7 @@ class Mirror {
   private finish(status: "ended" | "error", error: string | null = null) {
     this.release();
     this.studio?.ended();
-    this.update({ status, error, stream: null, muted: false, cameraOn: false, level: 0,
+    this.update({ status, error, stream: null, muted: false, cameraOn: false, level: 0, generationToken: null, generationError: null,
       canSwitchCamera: false, voiceCapture: false, pendingCapture: null, comparisonPending: false, caption: "" });
   }
   dispose = () => { this.release(); };
@@ -161,7 +173,7 @@ class Mirror {
     }
     this.release();
     const generation = this.generation;
-    this.update({ status: "requesting", error: null, caption: "", muted: false, cameraOn: false,
+    this.update({ status: "requesting", error: null, caption: "", muted: false, cameraOn: false, generationToken: null, generationError: null,
       voiceCapture: options.voiceCapture === true, facingMode: "user" });
     try {
       this.audio = new MirrorAudio();
@@ -229,7 +241,7 @@ class Mirror {
     this.connectTimer = window.setTimeout(() => {
       if (!this.ready && this.socket === socket) socket.close();
     }, 16000);
-    socket.onopen = () => socket.send(JSON.stringify({ type: "start", resume: this.resume, studio: !!this.studio }));
+    socket.onopen = () => socket.send(JSON.stringify({ type: "start", resume: this.resume, generative: this.digital.bound, studio: !!this.studio && !this.digital.bound }));
     socket.onmessage = event => {
       if (this.socket !== socket || generation !== this.generation) return;
       if (event.data instanceof ArrayBuffer) {
@@ -246,6 +258,7 @@ class Mirror {
     };
     socket.onclose = () => {
       if (this.socket !== socket || generation !== this.generation) return;
+      this.update({generationToken: null});
       this.interrupt("reconnecting");
       this.ready = false;
       window.clearTimeout(this.connectTimer);
@@ -260,6 +273,7 @@ class Mirror {
     this.audio?.interrupt();
     if (this.state.pendingCapture && status === "listening") this.declineCapture();
     if (status === "reconnecting") {
+      this.digital.disconnected();
       this.studio?.disconnected();
       this.staged = {};
       this.voiceRequest = null;
@@ -281,6 +295,14 @@ class Mirror {
         window.clearTimeout(this.connectTimer);
         this.resume = msg.resume;
         this.ready = true;
+        if (this.digital.bound) {
+          this.send({type: "sync", mirror: this.digital.snapshot(), occasion: this.state.occasion,
+            preference: this.preference, greet: !this.greeted});
+          if (!this.state.cameraOn) this.send({type: "camera", on: false});
+          this.greeted = true;
+          this.update({status: "listening", error: null});
+          break;
+        }
         const looks: Partial<Record<Slot, string>> = {};
         for (const slot of ["A", "B"] as const) {
           if (this.state.looks[slot]) looks[slot] = imageData(this.state.looks[slot]!.image);
@@ -300,6 +322,16 @@ class Mirror {
         this.interrupt("reconnecting");
         break;
       case "interrupted": this.interrupt("listening"); break;
+      case "mirror_access": this.update({generationToken: msg.token ?? null, generationError: null}); break;
+      case "mirror_action": void this.digital.execute(msg.action); break;
+      case "mirror_cancel": this.digital.cancel(msg.id); break;
+      case "mirror_reconcile": for (const id of msg.ids) this.digital.resend(id); break;
+      case "mirror_acknowledged": if (msg.id) this.digital.acknowledged(msg.id); break;
+      case "mirror_reference_result": this.digital.described(msg.description); break;
+      case "mirror_error":
+        if (msg.id) this.digital.failReference(msg.id, msg.message);
+        this.update({generationError: msg.message});
+        break;
       case "turn_complete": this.newCaption = true; this.remoteTurnEnded = true; break;
       case "wearer_speaking": this.stopPlaybackTail(); break;
       case "studio_plan":
@@ -317,6 +349,7 @@ class Mirror {
         break;
       }
       case "capture_request":
+        if (this.digital.bound) break;
         if (validSlot(msg.slot)) {
           this.voiceRequest = msg.request;
           if (!this.state.cameraOn || this.state.voiceCapture) this.take(msg.slot, true);
@@ -356,7 +389,8 @@ class Mirror {
         this.update({ ...emptyComparison, comparisonPending: false, recommendation: msg.message });
         break;
       case "comparison_cancelled":
-        this.update(this.state.choice ? { comparisonPending: false } : { ...emptyComparison, comparisonPending: false });
+        this.update(msg.clear ? {...emptyComparison, comparisonPending: false, palette: [], paletteSource: null, lighting: ""} :
+          this.state.choice ? { comparisonPending: false } : { ...emptyComparison, comparisonPending: false });
         break;
       case "comparison":
       case "comparison_preview":
@@ -487,6 +521,8 @@ export default function useMirror() {
     };
   }, [mirror]);
   return { ...state, bindStudio: mirror.bindStudio, sendStudio: mirror.sendStudio,
+    bindGenerative: mirror.digital.bind, syncGenerative: mirror.digital.sync, requestGenerative: mirror.digital.request,
+    analyzeReference: mirror.digital.analyze, captureFrame: mirror.captureFrame,
     start: mirror.start, end: mirror.end, toggleMute: mirror.toggleMute, toggleCamera: mirror.toggleCamera,
     switchCamera: mirror.switchCamera, toggleCaptions: mirror.toggleCaptions, capture: mirror.capture, compare: mirror.compare,
     clearLooks: mirror.clearLooks, saveLooks: mirror.saveLooks, setOccasion: mirror.setOccasion, confirmCapture: mirror.confirmCapture,

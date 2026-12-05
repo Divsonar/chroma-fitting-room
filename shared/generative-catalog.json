@@ -1,0 +1,6 @@
+[
+  {"id":"midnight-blazer","name":"Midnight blazer","category":"Blazer","color":"Midnight navy","description":"Single-breasted worsted wool with notch lapels and dark horn buttons. A tailored layer for a formal dinner.","image":"/references/midnight-blazer.jpg"},
+  {"id":"cloud-shirt","name":"Cloud poplin shirt","category":"Shirt","color":"Pale blue","description":"Long-sleeved pale blue cotton poplin shirt with a point collar, white buttons and barrel cuffs.","image":"/references/cloud-shirt.jpg"},
+  {"id":"field-jacket","name":"Canvas field jacket","category":"Jacket","color":"Tobacco tan","description":"Casual tobacco canvas chore jacket with patch pockets, a point collar and dark buttons.","image":"/references/field-jacket.jpg"},
+  {"id":"ivory-knit","name":"Ivory ribbed crew","category":"Knitwear","color":"Ivory","description":"Soft ivory ribbed wool crewneck with dropped shoulders and matching ribbed cuffs.","image":"/references/ivory-knit.jpg"}
+]

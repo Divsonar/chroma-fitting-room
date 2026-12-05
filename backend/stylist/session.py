@@ -56,6 +56,7 @@ class StylistSession:
     def __init__(self, decision_budget: DecisionBudget | None = None) -> None:
         self.occasion = ""
         self.preference = ""
+        self.comparison_criteria = ""
         self._looks: dict[str, bytes] = {}
         self._look_context = {}
         self.catalog = CATALOG
@@ -84,6 +85,8 @@ class StylistSession:
         mode, items = self.look_context(slot)
         if mode == "physical":
             return "Physical camera photograph; visible clothes and accessories are physically present."
+        if mode == "generated":
+            return "AI-generated fitting preview. Compare the pictured styling; physical fit and material behavior are unverified."
         names = self.saved_labels.get(slot, (None, ""))[1] or "virtual studio pieces"
         return ("AR composite of a camera photograph and virtual overlays: " + names +
                 ". Compare the visual styling only. Physical fit, fabric behavior and measurements are unknown.")
@@ -100,6 +103,7 @@ class StylistSession:
         meta = (mode, tuple(items))
         if self._looks.get(slot) == jpeg and (jpeg is None or self._look_context.get(slot) == meta):
             return
+        self.comparison_criteria = ""
         if jpeg is None:
             self._looks.pop(slot, None)
             self._look_context.pop(slot, None)
@@ -129,6 +133,13 @@ class StylistSession:
         preference = _text(preference, 300, "preference", empty=True)
         if (self.occasion, self.preference) != (occasion, preference):
             self.occasion, self.preference = occasion, preference
+            self.comparison_criteria = ""
+            self._revision += 1
+
+    def set_comparison_criteria(self, criteria: str) -> None:
+        criteria = _text(criteria, 360, "comparison criteria", empty=True)
+        if self.comparison_criteria != criteria:
+            self.comparison_criteria = criteria
             self._revision += 1
 
     async def handle_tool(self, name: str, args: dict) -> ToolResult:
@@ -238,7 +249,7 @@ class StylistSession:
     def _pair_digest(self) -> bytes:
         digest = hashlib.blake2b(key=self._budget.salt, digest_size=24)
         for data in (self._looks["A"], self._looks["B"], self.look_label("A").encode(), self.look_label("B").encode(),
-                     self.occasion.encode(), self.preference.encode()):
+                     self.occasion.encode(), self.preference.encode(), self.comparison_criteria.encode()):
             digest.update(len(data).to_bytes(4, "big"))
             digest.update(data)
         return digest.digest()
@@ -318,7 +329,7 @@ class StylistSession:
             try:
                 self._score = await asyncio.wait_for(
                     decisions.decide(key, self.looks, self.occasion, self.preference,
-                                     {slot: self.look_label(slot) for slot in self._looks}), timeout=5
+                                     {slot: self.look_label(slot) for slot in self._looks}, self.comparison_criteria), timeout=5
                 )
             except Exception:
                 # Provider errors may include submitted image data. Never echo or log their bodies.

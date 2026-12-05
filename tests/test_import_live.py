@@ -63,7 +63,7 @@ async def browser_check(origin, voice=None):
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         try:
-            await page.goto(origin.rstrip("/")+"/?room=live", wait_until="domcontentloaded")
+            await page.goto(origin.rstrip("/")+"/?room=live&studio=3d", wait_until="domcontentloaded")
             portrait = base64.b64encode((root/"frontend/src/ui/assets/ar-wearer.webp").read_bytes()).decode()
             async def camera(data):
                 await page.evaluate("async s=>{const i=new Image();i.src=s;await i.decode();studioProbe.image=i}",data)

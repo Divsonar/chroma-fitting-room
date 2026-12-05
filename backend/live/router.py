@@ -21,6 +21,8 @@ from backend.stylist.studio import CATALOG, short
 from backend.stylist.studio_bridge import StudioBridge, StudioBudget
 from backend.stylist.wardrobe import Wardrobe, request_key
 from backend.stylist.wardrobe_bridge import WardrobeBridge
+from backend.stylist import generative
+from backend.generative_access import ImageBudget, start_access, end_access
 from .provider import MODEL, ConfigurationError, create_client, live_config, session_instruction
 from .comparison import ComparisonTurns
 from .evidence import EvidenceGuard
@@ -54,6 +56,9 @@ class Ticket:
     studio_enabled: bool = False
     studio_budget: StudioBudget = field(default_factory=StudioBudget)
     wardrobe: Wardrobe = field(default_factory=Wardrobe)
+    generative_enabled: bool = False
+    mirror_ledger: generative.Ledger = field(default_factory=generative.Ledger)
+    image_budget: ImageBudget = field(default_factory=ImageBudget)
 
 
 # Reconnect tickets retain the upstream handle, session budgets, wardrobe
@@ -137,21 +142,24 @@ class Stream:
         self.palette_priority = 0
         self.studio = StudioBridge(self, ticket.studio_budget)
         self.imports = WardrobeBridge(self)
+        self.digital = generative.GenerativeBridge(self)
         self.stylist.catalog = ticket.wardrobe.catalog
         self.stylist.saved_labels = ticket.wardrobe.saved_labels
         self.camera_on = None
         self.context_lock = asyncio.Lock()
         self.passive_context_updates = 0
-        self.last_instruction = session_instruction(ticket.studio_enabled)
+        self.last_instruction = session_instruction(ticket.studio_enabled, digital=ticket.generative_enabled)
 
     async def refresh_context(self, *, required=False):
         # Camera controls and confidence changes can arrive on different tasks.
         # Compose after acquiring the lock so an older write cannot undo a newer one.
         async with self.context_lock:
             studio = self.ticket.studio_enabled
-            instruction = session_instruction(studio, uncertain=self.evidence.locked)
+            instruction = session_instruction(studio, uncertain=self.evidence.locked, digital=self.ticket.generative_enabled)
             if studio:
                 instruction += self.studio.context_facts(self.camera_on)
+            elif self.ticket.generative_enabled and self.camera_on is False:
+                instruction += "\nThe camera is paused. Discuss submitted or saved references only."
             if instruction == self.last_instruction or (not required and self.passive_context_updates >= 64):
                 return
             await self.session.send_context_update(system_instruction=instruction)
@@ -190,9 +198,10 @@ class Stream:
             turns=types.Content(role="user", parts=parts), turn_complete=complete
         )
 
-    async def answer_call(self, call, response):
+    async def answer_call(self, call, response, *, scheduling="WHEN_IDLE"):
+        options = {"scheduling": scheduling} if call.name == "act_on_mirror" else {}
         await self.session.send_tool_response(function_responses=[
-            types.FunctionResponse(id=call.id, name=call.name, response=response)
+            types.FunctionResponse(id=call.id, name=call.name, response=response, **options)
         ])
 
     async def control(self, msg):
@@ -221,6 +230,11 @@ class Stream:
             if self.synced:
                 raise BadInput
             self.synced = True
+            if self.ticket.generative_enabled:
+                try:
+                    await self.digital.sync(msg.get("mirror",{}),reconnect=True)
+                except ValueError as exc:
+                    await self.ws.send_json({"type":"mirror_error","message":str(exc)})
             missing_imports = False
             if "wardrobe" in msg and self.ticket.studio_enabled:
                 try:
@@ -230,6 +244,8 @@ class Stream:
                     await self.imports.error(str(exc))
             looks = msg.get("looks", {})
             if not isinstance(looks, dict) or set(looks) - {"A", "B"}:
+                raise BadInput
+            if self.ticket.generative_enabled and looks:
                 raise BadInput
             modes, items = msg.get("lookModes", {}), msg.get("lookItems", {})
             if any(not isinstance(v, dict) or set(v) - {"A", "B"} for v in (modes, items)):
@@ -266,6 +282,21 @@ class Stream:
                 await self.memory("I just entered the fitting room. Welcome me briefly and ask what I am trying on.", photos=False)
         elif not self.synced:
             raise BadInput
+        elif kind in ("snapshot","compare") and self.ticket.generative_enabled:
+            await self.ws.send_json({"type":"mirror_error","message":"Select and compare generated looks in the fitting mirror."})
+        elif kind in ("mirror_state","mirror_request","mirror_ack","mirror_reference") and self.ticket.generative_enabled:
+            try:
+                if kind=="mirror_state": await self.digital.sync(msg.get("state"))
+                elif kind=="mirror_request": await self.digital.request(msg.get("text"))
+                elif kind=="mirror_reference": await self.digital.reference(msg)
+                else: await self.digital.ack(msg)
+            except (ValueError,BadInput) as exc:
+                message = str(exc) or "The mirror could not read the supplied image."
+                event={"type":"mirror_error","message":message}
+                if isinstance(msg.get("id"),str) and len(msg["id"])<=80: event["id"]=msg["id"]
+                await self.ws.send_json(event)
+                if kind=="mirror_ack" and isinstance(msg.get("id"),str) and msg["id"] in self.digital.ledger.records:
+                    await self.digital.ack({"id":msg["id"],"ok":False,"message":message})
         elif kind in ("wardrobe_photo", "wardrobe_register", "wardrobe_update") and self.ticket.studio_enabled:
             request = None
             try:
@@ -311,7 +342,7 @@ class Stream:
             if not msg["on"]:
                 self.studio.forget_frame()
                 self.imports.cancel_handoff()
-            if self.ticket.studio_enabled:
+            if self.ticket.studio_enabled or self.ticket.generative_enabled:
                 self.camera_on = msg["on"]
                 await self.refresh_context()
             else:
@@ -456,6 +487,7 @@ class Stream:
                 if started or (transcript and transcript.text and not self.hearing_wearer):
                     self.saved_since_wearer_spoke = False
                     self.imports.wearer_spoke()
+                    if self.ticket.generative_enabled and not self.hearing_wearer: self.digital.user_turn()
                 if started or (transcript and transcript.text):
                     self.hearing_wearer = True
                 if transcript and transcript.finished:
@@ -467,6 +499,7 @@ class Stream:
                 if msg.tool_call_cancellation:
                     cancelled = set(msg.tool_call_cancellation.ids or [])
                     await self.studio.cancelled_tools(cancelled)
+                    await self.digital.cancelled(cancelled)
                     for slot, call in list(self.capture_calls.items()):
                         if call.id in cancelled:
                             del self.capture_calls[slot]
@@ -475,6 +508,13 @@ class Stream:
                 held_for_tool = self.comparison.waiting and msg.tool_call is not None
                 if msg.tool_call:
                     for call in msg.tool_call.function_calls or []:
+                        if self.ticket.generative_enabled and call.name in {"act_on_mirror","inspect_mirror","describe_mirror_reference"}:
+                            await self.digital.tool(call)
+                            continue
+                        if self.ticket.generative_enabled and (call.name == "capture_look" or
+                                call.name == "compare_looks" and not self.comparison.waiting):
+                            await self.answer_call(call, {"status":"declined","instruction":"Request the selected generated look or image pair through act_on_mirror."})
+                            continue
                         if call.name == "import_garment" and self.ticket.studio_enabled:
                             await self.imports.tool(call)
                             continue
@@ -565,6 +605,7 @@ class Stream:
             await asyncio.gather(*tasks, return_exceptions=True)
             await self.imports.close()
             await self.studio.close()
+            await self.digital.close()
 
 
 async def fail(ws, message, code=1011):
@@ -598,6 +639,7 @@ async def live(ws: WebSocket):
         return
     active += 1
     ticket = client = None
+    access = None
     key = ""
     try:
         hello = parse_control(await asyncio.wait_for(ws.receive_text(), 8))
@@ -622,7 +664,9 @@ async def live(ws: WebSocket):
             client = create_client()
             starts.append(now)
             key = secrets.token_urlsafe(32)
-            ticket = tickets[key] = Ticket(now + SESSION_SECONDS, studio_enabled=hello.get("studio") is True)
+            digital = hello.get("generative") is True
+            ticket = tickets[key] = Ticket(now + SESSION_SECONDS, studio_enabled=not digital and hello.get("studio") is True,
+                                          generative_enabled=digital)
         ticket.busy = True
         client = client or create_client()
         stylist = StylistSession(decision_budget=ticket.decision_budget)
@@ -630,11 +674,14 @@ async def live(ws: WebSocket):
             for attempt in range(4):
                 opened = False
                 try:
-                    async with client.aio.live.connect(model=MODEL, config=live_config(ticket.handle, studio=ticket.studio_enabled)) as session:
+                    async with client.aio.live.connect(model=MODEL, config=live_config(ticket.handle, studio=ticket.studio_enabled,digital=ticket.generative_enabled)) as session:
                         if getattr(session, "setup_complete", True) is None:
                             raise ConfigurationError("Google did not acknowledge the Gemini Live setup. Check the host's model access.")
                         opened = True
                         await ws.send_json({"type": "ready", "resume": key, "model": MODEL})
+                        if ticket.generative_enabled and access is None:
+                            access = start_access(ticket.image_budget)
+                            await ws.send_json({"type":"mirror_access","token":access})
                         await Stream(ws, session, stylist, ticket).run()
                 except (WebSocketDisconnect, BadInput, EndSession):
                     raise
@@ -665,6 +712,7 @@ async def live(ws: WebSocket):
     except Exception as exc:
         await fail(ws, provider_failure(exc))
     finally:
+        if access: end_access(access)
         if ticket:
             ticket.busy = False
         active -= 1
