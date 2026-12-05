@@ -1,12 +1,12 @@
 # CHROMA
 
-**Find what feels like you.** Try on two real accessories, ask a stylist what changes, and change the occasion mid-conversation. CHROMA keeps the two looks in view while you talk.
+**Find what feels like you.** Tell Muse where you’re going and watch Hue and Form dress your live reflection. Change the occasion mid-sentence, keep two looks and ask why one works better. The studio combines real garments in the camera with nine original virtual pieces.
 
-[Explore the Style Orbit](https://chroma-fitting-room-191432811171.asia-southeast1.run.app) · [Enter the live fitting room](https://chroma-fitting-room-191432811171.asia-southeast1.run.app/?room=live) · [Watch the 2:19 fitting-room demo (MP4)](https://github.com/Divsonar/chroma-fitting-room/releases/download/v1.0.0/chroma-demo.mp4)
+[Enter the live AR studio](https://chroma-fitting-room-191432811171.asia-southeast1.run.app/?room=live) · [Explore the Style Orbit](https://chroma-fitting-room-191432811171.asia-southeast1.run.app) · [Watch the AR demo](https://github.com/Divsonar/chroma-fitting-room/releases/download/v2.0.0/chroma-ar-demo.mp4) · [Judge notes](docs/submission.md)
 
-![The recorded indoor-dinner comparison, with two saved looks, three color swatches and Gemini’s recommendation for the gold frames](docs/live-comparison.jpg)
+![CHROMA’s wardrobe, tracked mirror and lookbook during a deployed session with a synthetic wearer](docs/ar-studio.jpg)
 
-The recording uses staged camera images, a synthetic shopper voice and synthetic narration. Gemini generated the stylist’s spoken replies during the recorded Cloud Run session. At 1:24 the shopper interrupts to change the occasion from an outdoor lunch to a formal dinner. At 2:00 the mirror shows both saved looks, the dinner palette and why the stylist chose B. The edit shortens quiet pauses.
+In the **1:41 demo**, Hue picks the sky shirt and palette, Form places the cobalt frames, and the wearer interrupts Muse to change from a gallery visit to a formal dinner. Muse applies a midnight jacket and silver frames. Gemini Decisions selects B at 0.9591 confidence. The moving camera portrait and shopper voice are synthetic. The labeled cursors, tracking, A/B results and Muse’s voice were recorded from the deployed session. [Final comparison](docs/ar-comparison.jpg) · [Mobile studio](docs/ar-mobile.jpg)
 
 ## The Style Orbit
 
@@ -18,38 +18,33 @@ The homepage loads its renderer separately. Its fitting-room link opens the mirr
 
 The eyewear, hats, earrings, handbag, scarf and watch are built in code from original profiles, seams, curved surfaces and hardware. Three.js is distributed under its [MIT license](frontend/public/licenses/three.txt). Visual references included [Lusion’s Oryzo AI](https://lusion.co/projects/oryzo_ai/), [Infinite Passerella](https://lusion.co/projects/infinite_passerella/), [Maxime Heckel’s optical experiments](https://blog.maximeheckel.com/posts/caustics-in-webgl/) and [Gemini at Google DeepMind](https://deepmind.google/models/gemini/).
 
-## Try the mirror
+## Try the studio
 
-1. Open the fitting room in a browser with a camera and microphone. Choose **Start live session** and review the consent dialog. For hands-free capture, check **Hands-free snapshots**.
-2. Try on the first item. Ask “Which glasses work with this outfit?” and then “Remember this as option A.”
-3. Change the item and say “Capture these as B. How do they compare?” The two thumbnails are the frozen references for the comparison. You can also capture each look with its button.
-4. Interrupt the spoken answer with “Actually, I'm dressing for a formal dinner.” Check the updated recommendation, color swatches, and lighting note. Use **Save** to keep the snapshots on this browser or **Clear** to remove them.
+1. Choose **Start live session**, review what goes to Google and grant camera/microphone access. For hands-free A/B capture, enable **Hands-free snapshots**. Stand back until the studio sees your face and both shoulders.
+2. Say “I’m dressing for a formal dinner. Ask Hue and Form to put a look together.” Watch the stylists pick pieces from the wardrobe and place them on your moving reflection. For an exact edit, say “Muse, put on the silver panto glasses.”
+3. Say “Remember this as option A.” Interrupt Muse with “Actually, it’s a casual café. Swap the blazer for the sand chore jacket.” Capture B and ask which suits the new occasion. Both thumbnails include the pieces visible when you captured them.
+4. Use the wardrobe to try an item yourself. Adjust its offset, scale or rotation. **Pause** hands you control of further edits, **Undo** restores the previous outfit, and **Save** keeps your A/B snapshots on this device.
 
-The standby photograph and sample palette are labeled editorial examples. The public app starts every consultation with browser permission and a new connection to Google. [Desktop view](docs/mirror-desktop.png) · [Mobile view](docs/mirror-mobile.png)
+You can also compare physical items without wearing virtual pieces. The earlier release shows a dinner comparison using staged camera inputs and real Gemini replies. [Physical-accessory demo, 2:19](https://github.com/Divsonar/chroma-fitting-room/releases/download/v1.0.0/chroma-demo.mp4)
 
 ## How it works
 
 ```text
-Physical camera + microphone
-            ↓
-React / TypeScript mirror                           User-approved A and B
-PCM16 mono at 16 kHz + JPEG at up to 1 fps           in browser memory
-            ↓                                               │
-            └────────────── same-origin HTTPS/WSS ────────────┘
-                                     ↓
-                      Cloud Run / FastAPI, Singapore
-                        │                       │
-                 Gemini Live v1beta       Decisions v1beta
-                 gemini-4-live            gemini-decision-1
-                        │                       │
-               native PCM at 24 kHz       bounded choice and
-               plus tool calls            calibrated confidence
-                        └───────────┬───────────┘
-                          voice, captions, swatches,
-                          comparison, occasion
+Camera ──┬─► Browser worker: Face Landmarker + Pose Landmarker
+         │         └─► Canvas: original wardrobe art on tracked anchors
+         │                    └─► Consented, composited A/B snapshots
+         └─► JPEG ≤1 fps ─┐
+Microphone: 16 kHz PCM ──┼─► Same-origin WebSocket · Cloud Run / FastAPI
+Outfit revision + slots ─┘          ├─► gemini-4-live: Muse, 24 kHz voice and tools
+                                    └─► gemini-decision-1: Hue / Form and A/B
+Validated plan ─► labeled cursor ─► visible placement ─► acknowledgement to Muse
 ```
 
-**Voice and vision.** An AudioWorklet produces microphone PCM. The browser samples JPEGs from the live video track and sends both through the relay. Gemini generates the voice directly. Web Audio schedules incoming PCM for playback and clears queued speech on an interruption. Optional captions use Gemini’s input and output transcriptions. The model and media formats match Google’s Live documentation. [Gemini 4 Live](https://aistudio.google.com/docs/models/gemini-4-live) · [Live API specifications](https://aistudio.google.com/docs/live-api)
+**Local AR.** The browser loads Google's Face Landmarker and Pose Landmarker Lite in a worker when capture starts. Facial landmarks set eyewear and hat position, rotation and scale. Shoulders and hips drive an 18-band garment warp. The camera and overlay share the same crop and reflection transform, including after resizing. Items fade when their anchor disappears. A captured studio look includes the virtual layers and their catalog IDs. Pinned weights, checksums and notices ship with the app. [Tracking model records](frontend/public/tracking/README.md) · [Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/web_js) · [Pose Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/web_js)
+
+**Three roles, one speaking stylist.** Muse is the native Gemini Live session. Its wardrobe tool handles a direct request using allowlisted catalog IDs and bounded transforms. For a broader brief, the relay can ask Hue and Form in parallel. Each gets an independent Gemini Decisions request with a different design question and eligible items. Hue chooses a color piece and a coordinating palette. Form evaluates eyewear, headwear or outerwear. A weak choice prompts clarification. The relay sequences the actions against one outfit revision. The browser acknowledges placement after the cursor reaches its target. Manual edits, tracking loss and interruption can cancel a pending plan. Four team consultations and twenty plan attempts are available per session.
+
+**Voice and vision.** An AudioWorklet produces microphone PCM. The browser samples JPEGs from the live video track and sends both through the relay. Gemini generates the voice directly. Web Audio schedules incoming PCM for playback and clears queued speech on an interruption. Optional captions use Gemini’s input and output transcriptions. [Gemini 4 Live](https://aistudio.google.com/docs/models/gemini-4-live) · [Live API specifications](https://ai.google.dev/gemini-api/docs/live)
 
 **Visual memory.** Each capture is associated with a named slot. The relay sends the labeled reference images with the comparison and reapplies the user’s occasion and preferences after reconnect. Sliding-window compression, resumption handles and GoAway handling keep the consultation going. Opaque, short-lived resume tickets are local to the Cloud Run process. [Google session management](https://aistudio.google.com/docs/live-api/session-management)
 
@@ -111,23 +106,47 @@ The public deployment scales from zero to one instance, allows eight concurrent 
 
 ## Privacy and limits
 
+- Face and body landmarks stay in the browser. The relay receives two visibility flags, the virtual outfit, microphone audio, selected camera frames and consented A/B stills. Hue and Form may each see one recent physical frame when you request a look. No facial identification or body scoring is performed.
+- Virtual layers give a frontal styling preview. The warp approximates shoulder and torso motion. Side profiles, occlusion, draping and sizing can differ from the physical item. The camera works best in even light with both shoulders visible.
+
 - The browser shows when it is transmitting. Mute stops microphone packets and the camera control stops frame transmission. Ending the session releases the media tracks.
 - CHROMA keeps media in memory and omits request payloads from logs. Saving explicitly keeps the two snapshots in local browser storage. Starting a later session with saved looks sends those references to Google again.
 - Google processes live streams and the selected comparison images under the project’s API terms. Session resumption involves upstream session state. [Gemini API terms](https://ai.google.dev/gemini-api/terms)
 - Camera exposure, white balance, distance and fabric reflectance affect color estimates. Swatches are approximate. The stylist can request better light, a different angle, or a clearer preference.
-- The camera can show apparent lens tint. Confirm UV protection, prescription and other optical properties from the product specifications. An on-screen note flags this limitation in the recording.
+- The camera can show apparent lens tint. Confirm UV protection, prescription and other optical properties from the product specifications.
 - Browser support for switching cameras depends on the device. A restarted Cloud Run process can invalidate its resume ticket. Start another session to restore the displayed references.
 
 ## Verification
 
 These checks used the Singapore deployment on December 5, 2026. Browser tests used synthetic camera and microphone inputs. Spoken replies in the deployed tests came from Gemini.
 
+| AR studio check | Observed result |
+| --- | --- |
+| Build and unit coverage | Production TypeScript/Vite build, 36 Python tests and six client tests passed. Tests cover both WebSocket protocols, voice recapture, placement, tracking loss, revision checks, manual control, undo, face tilt and hip deformation. |
+| Live AR consultation, `00011-taj` | One uninterrupted WebSocket for 188.0 s. The browser sent 180 JPEGs and 6,027,520 PCM input bytes, received 1,904,656 native audio bytes, and observed six Gemini interruption events. |
+| Voice edits and memory | A broad request reached both specialists. Further voice commands applied silver frames, a sand jacket and cobalt frames. The browser acknowledged four completed plans, retained the exact A/B images and restored its outfit after a forced reconnect. |
+| Gallery-to-dinner recording | The 101.48 s film captures all three labeled roles, both looks and 895,686 bytes of native Gemini audio. Interruption arrived about 0.43 s after the new spoken request began. |
+| Mobile, permissions and privacy | A 390 × 844 Edge viewport tracked the synthetic face and shoulders across 21% of the mirror width. Denial opened zero relay sockets. Six tracking assets came from the same origin, no landmark coordinates crossed the socket, and both media tracks ended on exit. |
+| Tracking failure | Hiding the wearer removed anchors; restoring the image reacquired them. A test with a failed model-file request kept physical-camera capture available. |
+| Backward compatibility | A legacy client on revision `00010-jey` captured two physical looks, received B at 0.9506 from Decisions and played 427,204 bytes of native speech. An offline browser pass also exercised consent, media controls, cancellation and reconnection with the current source. |
+| Release candidate `00013-vud` | A manual capture saved the jacket once. A real spoken request added silver frames, and “Remember this outfit as look A” replaced A exactly once. On a mobile viewport, camera pause stopped outbound frames and cleared tracking. Camera resume repainted the glasses and undo restored the removed piece at its previous 1.45× scale. |
+
+To reproduce the deployed browser journey, install Playwright and Edge, then run the following from the repo root in PowerShell. The fixture uses a fictional portrait, synthesized wearer speech, and the deployment’s real Gemini quota. The harness records aggregate observations and catalog IDs.
+
+```powershell
+./tests/studio_voice.ps1 -Directory .tools/ar-qa-audio
+python -m tests.studio_journey --url https://YOUR-CHROMA-SERVICE --speech-dir .tools/ar-qa-audio --check-camera-toggle
+bun test tests/studio_state.test.ts tests/landmarks.test.ts
+```
+
+### Earlier releases
+
 | Check | Observed result |
 | --- | --- |
 | Frontend type check and production build | Passed |
 | Homepage release `00008-yeg` | A 390×844 Edge viewport rendered the deployed sculpture at about 30 frames/s on a Radeon 780M. All five chapters and the fitting-room link worked. Forced WebGL failure showed the captured poster. A local reduced-motion check recorded identical idle frames |
 | Homepage to native fitting room | Before consent the staged Cloud Run homepage made zero media capture requests and opened zero Live sockets. After entering the room and granting access, Edge sent two JPEGs and 38,400 mic bytes and played 11 native audio buffers from `gemini-4-live` using synthetic devices |
-| Python regression tests | 23 passed |
+| Python regression tests in the physical fitting-room release | 23 passed |
 | Public Cloud Run | HTTPS app and health route accessible without sign-in |
 | Browser permissions on the release | Edge opened live synthetic audio and video tracks on the deployed HTTPS origin. Denying media access produced an on-screen message and opened zero relay sockets |
 | Native Live, direct | Received 19,202 bytes of 24 kHz PCM, peak amplitude 16,147 |

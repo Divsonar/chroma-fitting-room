@@ -2,7 +2,7 @@
 
 import re
 
-from backend.stylist import SYSTEM_INSTRUCTION, UNCERTAIN_INSTRUCTION
+from .provider import session_instruction
 
 
 CHOICE_REQUEST = re.compile(
@@ -42,7 +42,7 @@ class EvidenceGuard:
             self.retries = 0
             self.drop_turn = False
             self.reset()
-            instructions = SYSTEM_INSTRUCTION + ("\n" + UNCERTAIN_INSTRUCTION if locked else "")
+            instructions = session_instruction(self.stream.ticket.studio_enabled, uncertain=locked)
             await self.stream.session.send_context_update(system_instruction=instructions)
 
     def hear(self, transcription):

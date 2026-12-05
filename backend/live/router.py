@@ -17,6 +17,8 @@ from google.genai import types
 from google.genai.errors import APIError
 
 from backend.stylist import DecisionBudget, StylistSession
+from backend.stylist.studio import CATALOG, short
+from backend.stylist.studio_bridge import StudioBridge, StudioBudget
 from .provider import MODEL, ConfigurationError, create_client, live_config
 from .comparison import ComparisonTurns
 from .evidence import EvidenceGuard
@@ -24,7 +26,7 @@ from .evidence import EvidenceGuard
 router = APIRouter()
 logger = logging.getLogger(__name__)
 MAX_JPEG = 160_000
-MAX_CONTROL = 2 * ((MAX_JPEG + 2) // 3 * 4) + 2_000
+MAX_CONTROL = 2 * ((MAX_JPEG + 2) // 3 * 4) + 4_096
 MAX_SESSIONS = max(1, min(8, int(os.getenv("MAX_LIVE_SESSIONS", "3"))))
 SESSION_SECONDS = max(60, min(900, int(os.getenv("LIVE_SESSION_SECONDS", "480"))))
 MAX_STARTS = max(1, min(120, int(os.getenv("LIVE_STARTS_PER_10_MINUTES", "12"))))
@@ -47,6 +49,8 @@ class Ticket:
     busy: bool = False
     visual_actions: int = 0
     decision_budget: DecisionBudget = field(default_factory=DecisionBudget)
+    studio_enabled: bool = False
+    studio_budget: StudioBudget = field(default_factory=StudioBudget)
 
 
 # Only short-lived opaque upstream handles survive a browser disconnect.
@@ -101,6 +105,14 @@ def short_text(value: object, limit: int = 300) -> str:
     return value.strip()
 
 
+def look_context(mode, items):
+    if (mode not in ("physical", "composite") or not isinstance(items, list) or len(items) > 4 or
+            any(not isinstance(item, str) or item not in CATALOG for item in items) or
+            len({CATALOG[item]["slot"] for item in items}) != len(items) or (mode == "physical" and items)):
+        raise BadInput
+    return (mode, tuple(items))
+
+
 class Stream:
     def __init__(self, ws, session, stylist, ticket):
         self.ws = ws
@@ -109,6 +121,9 @@ class Stream:
         self.ticket = ticket
         self.capture_calls = {}
         self.capture_requests = {}
+        self.last_capture_id = {}
+        self.saved_since_wearer_spoke = False
+        self.hearing_wearer = False
         self.controls = deque()
         self.last_frame = 0.0
         self.synced = False
@@ -116,6 +131,7 @@ class Stream:
         self.evidence = EvidenceGuard(self)
         self.palette_revision = None
         self.palette_priority = 0
+        self.studio = StudioBridge(self, ticket.studio_budget)
 
     async def publish_palette(self, event):
         if not event:
@@ -140,7 +156,8 @@ class Stream:
             for slot in ("A", "B"):
                 photo = self.stylist.looks.get(slot)
                 if photo:
-                    parts.extend([types.Part(text=f"Frozen reference for option {slot}:"),
+                    label = self.stylist.look_label(slot)
+                    parts.extend([types.Part(text=f"Frozen reference for option {slot}: {label}"),
                                   types.Part.from_bytes(data=photo, mime_type="image/jpeg")])
         parts.append(types.Part(text=text))
         await self.session.send_client_content(
@@ -156,6 +173,12 @@ class Stream:
         kind = msg.get("type")
         if kind == "end":
             raise EndSession
+        if kind == "studio_state" and self.synced and self.ticket.studio_enabled:
+            try:
+                await self.studio.update(msg)
+            except ValueError as exc:
+                raise BadInput from exc
+            return
         if kind == "compare" and self.comparison.waiting:
             return
         now = time.monotonic()
@@ -164,7 +187,7 @@ class Stream:
         if len(self.controls) >= 24:
             raise BadInput
         self.controls.append(now)
-        if kind in ("snapshot", "compare", "occasion") and not msg.get("declined"):
+        if kind in ("compare", "occasion") and not msg.get("declined"):
             self.ticket.visual_actions += 1
             if self.ticket.visual_actions > 48:
                 raise BadInput
@@ -175,8 +198,18 @@ class Stream:
             looks = msg.get("looks", {})
             if not isinstance(looks, dict) or set(looks) - {"A", "B"}:
                 raise BadInput
+            modes, items = msg.get("lookModes", {}), msg.get("lookItems", {})
+            if any(not isinstance(v, dict) or set(v) - {"A", "B"} for v in (modes, items)):
+                raise BadInput
             for slot in ("A", "B"):
-                self.stylist.set_look(slot, decode_photo(looks[slot]) if looks.get(slot) else None)
+                meta = look_context(modes.get(slot, "physical"), items.get(slot, []))
+                self.stylist.set_look(slot, decode_photo(looks[slot]) if looks.get(slot) else None, *meta)
+            self.saved_since_wearer_spoke = bool(self.stylist.looks)
+            if "studio" in msg and self.ticket.studio_enabled:
+                try:
+                    await self.studio.update(msg["studio"])
+                except ValueError as exc:
+                    raise BadInput from exc
             occasion = short_text(msg.get("occasion", ""), 160)
             preference = short_text(msg.get("preference", ""))
             self.stylist.set_preferences(occasion, preference)
@@ -191,11 +224,33 @@ class Stream:
                 await self.memory("I just entered the fitting room. Welcome me briefly and ask what I am trying on.", photos=False)
         elif not self.synced:
             raise BadInput
+        elif kind in ("studio_ack", "studio_request") and self.ticket.studio_enabled:
+            try:
+                if kind == "studio_ack":
+                    await self.studio.acknowledge(msg)
+                else:
+                    brief = short(msg.get("brief"), 160)
+                    if self.studio.state and not self.studio.state["paused"]:
+                        await self.studio.replace_request(brief)
+                        if self.stylist.occasion != brief:
+                            self.stylist.set_preferences(brief, self.stylist.preference)
+                            await self.evidence.set_locked(False)
+                            await self.ws.send_json({"type": "preferences", "occasion": brief, "preference": self.stylist.preference})
+                            prompt = f"My studio objective and current styling brief is {brief!r}."
+                            if len(self.stylist.looks) == 2:
+                                await self.comparison.request(prompt + " Reconsider my two saved references for this objective.")
+                            else:
+                                await self.memory(prompt, complete=False, photos=False)
+                    await self.studio.start(brief)
+            except ValueError as exc:
+                raise BadInput from exc
         elif kind == "audio_end":
             await self.session.send_realtime_input(audio_stream_end=True)
         elif kind == "camera":
             if type(msg.get("on")) is not bool:
                 raise BadInput
+            if not msg["on"]:
+                self.studio.forget_frame()
             description = ("I turned the camera on." if msg["on"] else
                            "I paused the camera. You can discuss saved options; ask me to turn the camera on for a current view.")
             await self.memory(description, complete=False, photos=False)
@@ -206,28 +261,43 @@ class Stream:
             capture_id = msg.get("id")
             if capture_id is not None and (type(capture_id) is not int or not 0 <= capture_id < 2**31):
                 raise BadInput
+            last_id = self.last_capture_id.get(slot)
+            if capture_id is not None and last_id is not None and capture_id <= last_id:
+                # A retransmitted receipt must not create a second memory or comparison turn.
+                same = (capture_id == last_id and not msg.get("declined") and
+                        self.stylist.looks.get(slot) == decode_photo(msg.get("data")) and
+                        self.stylist.look_context(slot) == look_context(msg.get("mode", "physical"), msg.get("itemIds", [])))
+                await self.ws.send_json({"type": "snapshot_ack", "slot": slot, "id": capture_id, "accepted": same})
+                return
             voice = msg.get("voice") is True
             if voice and (slot not in self.capture_calls or msg.get("request") != self.capture_requests.get(slot)):
                 if capture_id is not None:
                     await self.ws.send_json({"type": "snapshot_ack", "slot": slot, "id": capture_id, "accepted": False})
                 return
-            call = self.capture_calls.pop(slot, None) if voice else None
-            if voice:
-                self.capture_requests.pop(slot, None)
+            call = self.capture_calls.pop(slot, None)
+            request = self.capture_requests.pop(slot, None)
+            if call and not voice:
+                await self.ws.send_json({"type": "capture_cancelled", "slot": slot, "request": request})
             if msg.get("declined") is True:
                 if call:
                     await self.answer_call(call, {"captured": False, "reason": "Capture declined or camera unavailable."})
                 return
+            self.ticket.visual_actions += 1
+            if self.ticket.visual_actions > 48:
+                raise BadInput
             jpeg = decode_photo(msg.get("data"))
             if self.stylist.looks.get(slot) != jpeg:
                 await self.evidence.set_locked(False)
-            self.stylist.set_look(slot, jpeg)
+            meta = look_context(msg.get("mode", "physical"), msg.get("itemIds", []))
+            self.stylist.set_look(slot, jpeg, *meta)
+            self.saved_since_wearer_spoke = True
             if capture_id is not None:
+                self.last_capture_id[slot] = capture_id
                 await self.ws.send_json({"type": "snapshot_ack", "slot": slot, "id": capture_id, "accepted": True})
             both = all(self.stylist.looks.get(key) for key in ("A", "B"))
-            instruction = (f"I saved option {slot}. Compare the two labeled frozen options for my occasion. "
-                           "Show the comparison and relevant palette." if both else
-                           f"I saved this as option {slot}. Remember the frozen reference and acknowledge briefly.")
+            instruction = (f"Mirror status: option {slot} has already been saved. No capture is requested. " +
+                           ("Compare the two labeled frozen options for the wearer's occasion and show their palette."
+                            if both else "Acknowledge the saved reference briefly."))
             result = {"captured": True, "slot": slot, "both_available": both}
             if both:
                 await self.comparison.request(instruction, call, result)
@@ -246,6 +316,9 @@ class Stream:
             prompt = f"My occasion is now {occasion!r}. Reconsider the saved options if available."
             if len(self.stylist.looks) == 2:
                 await self.comparison.request(prompt)
+            elif occasion and self.studio.state and not self.studio.state["paused"]:
+                await self.memory(prompt, complete=False, photos=False)
+                await self.studio.start(occasion)
             else:
                 await self.memory(prompt)
         elif kind == "clear":
@@ -296,6 +369,7 @@ class Stream:
             elif packet[0] == 2 and valid_jpeg(media):
                 if now >= self.last_frame + 1:
                     self.last_frame = now
+                    self.studio.observe(media)
                     await self.session.send_realtime_input(video=types.Blob(data=media, mime_type="image/jpeg"))
             else:
                 raise BadInput
@@ -310,12 +384,22 @@ class Stream:
                     return
                 voice = msg.voice_activity
                 vad = msg.voice_activity_detection_signal
-                if (voice and voice.voice_activity_type == "ACTIVITY_START") or (vad and vad.vad_signal_type == "VAD_SIGNAL_TYPE_SOS"):
+                started = (voice and voice.voice_activity_type == "ACTIVITY_START") or (vad and vad.vad_signal_type == "VAD_SIGNAL_TYPE_SOS")
+                content = msg.server_content
+                transcript = content.input_transcription if content else None
+                if started or (transcript and transcript.text and not self.hearing_wearer):
+                    self.saved_since_wearer_spoke = False
+                if started or (transcript and transcript.text):
+                    self.hearing_wearer = True
+                if transcript and transcript.finished:
+                    self.hearing_wearer = False
+                if started:
                     self.evidence.reset()
                     await self.ws.send_json({"type": "wearer_speaking"})
                     await self.comparison.wearer_interrupted()
                 if msg.tool_call_cancellation:
                     cancelled = set(msg.tool_call_cancellation.ids or [])
+                    await self.studio.cancelled_tools(cancelled)
                     for slot, call in list(self.capture_calls.items()):
                         if call.id in cancelled:
                             del self.capture_calls[slot]
@@ -324,6 +408,10 @@ class Stream:
                 held_for_tool = self.comparison.waiting and msg.tool_call is not None
                 if msg.tool_call:
                     for call in msg.tool_call.function_calls or []:
+                        if call.name in ("consult_studio_team", "edit_studio") and self.ticket.studio_enabled:
+                            args = call.args or {}
+                            await self.studio.start(args.get("brief", ""), call, args if call.name == "edit_studio" else None)
+                            continue
                         previous_brief = (self.stylist.occasion, self.stylist.preference)
                         serial = self.comparison.serial
                         if call.name == "compare_looks":
@@ -338,7 +426,10 @@ class Stream:
                             continue
                         if event and event.get("type") == "capture_request":
                             slot = event["slot"]
-                            if self.capture_calls:
+                            if self.saved_since_wearer_spoke:
+                                await self.answer_call(call, {"captured": False, "already_saved": slot in self.stylist.looks,
+                                    "reason": "The previous capture is complete. Wait for a new spoken request from the wearer."})
+                            elif self.capture_calls:
                                 await self.answer_call(call, {"captured": False, "reason": "Another capture awaits consent."})
                             else:
                                 self.capture_calls[slot] = call
@@ -366,7 +457,6 @@ class Stream:
                                                                   call, result)
                                     continue
                             await self.answer_call(call, result)
-                content = msg.server_content
                 if not content:
                     continue
                 if content.interrupted:
@@ -382,6 +472,7 @@ class Stream:
                 if not content.interrupted and not (self.comparison.waiting or held_for_tool):
                     await self.evidence.output(content)
                 if content.turn_complete:
+                    self.hearing_wearer = False
                     await self.ws.send_json({"type": "turn_complete"})
 
     async def run(self):
@@ -395,6 +486,7 @@ class Stream:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await self.studio.close()
 
 
 async def fail(ws, message, code=1011):
@@ -452,7 +544,7 @@ async def live(ws: WebSocket):
             client = create_client()
             starts.append(now)
             key = secrets.token_urlsafe(32)
-            ticket = tickets[key] = Ticket(now + SESSION_SECONDS)
+            ticket = tickets[key] = Ticket(now + SESSION_SECONDS, studio_enabled=hello.get("studio") is True)
         ticket.busy = True
         client = client or create_client()
         stylist = StylistSession(decision_budget=ticket.decision_budget)
@@ -460,7 +552,7 @@ async def live(ws: WebSocket):
             for attempt in range(4):
                 opened = False
                 try:
-                    async with client.aio.live.connect(model=MODEL, config=live_config(ticket.handle)) as session:
+                    async with client.aio.live.connect(model=MODEL, config=live_config(ticket.handle, studio=ticket.studio_enabled)) as session:
                         if getattr(session, "setup_complete", True) is None:
                             raise ConfigurationError("Google did not acknowledge the Gemini Live setup. Check the host's model access.")
                         opened = True

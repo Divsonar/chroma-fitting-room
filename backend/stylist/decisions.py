@@ -178,14 +178,14 @@ def configured_key() -> str | None:
     return None
 
 
-async def decide(key: str, looks: dict[str, bytes], occasion: str, preference: str) -> Decision:
+async def decide(key: str, looks: dict[str, bytes], occasion: str, preference: str, labels=None) -> Decision:
     import httpx
 
     brief = json.dumps({"occasion": occasion, "preference": preference}, ensure_ascii=False)
     blocks = [{"type": "text", "text": "Wearer's brief: " + brief}]
     for slot in ("A", "B"):
         blocks.extend([
-            {"type": "text", "text": f"\nSaved look {slot}:\n"},
+            {"type": "text", "text": f"\nSaved look {slot}: {(labels or {}).get(slot, 'physical camera photograph')}\n"},
             {
                 "type": "image",
                 "mime_type": "image/jpeg",

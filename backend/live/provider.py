@@ -5,7 +5,8 @@ import os
 from google import genai
 from google.genai import types
 
-from backend.stylist import SYSTEM_INSTRUCTION, TOOL_DECLARATIONS
+from backend.stylist import SYSTEM_INSTRUCTION, TOOL_DECLARATIONS, UNCERTAIN_INSTRUCTION
+from backend.stylist.studio import STUDIO_INSTRUCTION, STUDIO_TOOLS
 
 
 MODEL = "gemini-4-live"
@@ -34,11 +35,20 @@ def create_client() -> genai.Client:
     return genai.Client(vertexai=False, api_key=key, http_options=options)
 
 
-def live_config(handle: str | None = None) -> types.LiveConnectConfig:
+def session_instruction(studio: bool, uncertain: bool = False) -> str:
+    sections = [SYSTEM_INSTRUCTION]
+    if studio:
+        sections.append(STUDIO_INSTRUCTION)
+    if uncertain:
+        sections.append(UNCERTAIN_INSTRUCTION)
+    return "\n".join(sections)
+
+
+def live_config(handle: str | None = None, *, studio: bool = False) -> types.LiveConnectConfig:
     return types.LiveConnectConfig(
         response_modalities=["AUDIO"],
-        system_instruction=SYSTEM_INSTRUCTION,
-        tools=[{"function_declarations": TOOL_DECLARATIONS}],
+        system_instruction=session_instruction(studio),
+        tools=[{"function_declarations": TOOL_DECLARATIONS + (STUDIO_TOOLS if studio else [])}],
         input_audio_transcription={},
         output_audio_transcription={},
         context_window_compression={"sliding_window": {}},

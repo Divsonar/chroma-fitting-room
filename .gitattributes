@@ -1,0 +1,4 @@
+# Preserve the published model and accompanying upstream notices byte for byte.
+frontend/public/tracking/*.task binary
+frontend/public/tracking/LICENSE.txt -text -diff
+frontend/public/tracking/NOTICE.txt -text -diff

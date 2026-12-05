@@ -9,6 +9,7 @@ from typing import Any
 
 from . import decisions
 from .samples import MAX_JPEG_BYTES, observed_palette
+from .studio import CATALOG
 
 ToolResult = tuple[dict[str, Any], dict[str, Any] | None]
 MIN_DECISION_CONFIDENCE = 0.70
@@ -56,6 +57,7 @@ class StylistSession:
         self.occasion = ""
         self.preference = ""
         self._looks: dict[str, bytes] = {}
+        self._look_context = {}
         self._revision = 0
         self._scored_revision = -1
         self._score: decisions.Decision | None = None
@@ -73,7 +75,18 @@ class StylistSession:
     def sampled_palette(self) -> dict | None:
         return observed_palette(self._looks)
 
-    def set_look(self, slot: str, jpeg: bytes | None) -> None:
+    def look_context(self, slot):
+        return self._look_context.get(slot, ("physical", ()))
+
+    def look_label(self, slot):
+        mode, items = self.look_context(slot)
+        if mode == "physical":
+            return "Physical camera photograph; visible clothes and accessories are physically present."
+        names = ", ".join(CATALOG[item]["name"] for item in items) or "virtual studio pieces"
+        return ("AR composite of a camera photograph and virtual overlays: " + names +
+                ". Compare the visual styling only. Physical fit, fabric behavior and measurements are unknown.")
+
+    def set_look(self, slot: str, jpeg: bytes | None, mode="physical", items=()) -> None:
         """Only call after browser confirmation, including accepted references on resume."""
         if slot not in ("A", "B"):
             raise ValueError("Expected look A or B.")
@@ -82,13 +95,16 @@ class StylistSession:
                 raise ValueError("Invalid snapshot size.")
             if not jpeg.startswith(b"\xff\xd8\xff") or not jpeg.endswith(b"\xff\xd9"):
                 raise ValueError("Expected a JPEG snapshot.")
-        if self._looks.get(slot) == jpeg:
+        meta = (mode, tuple(items))
+        if self._looks.get(slot) == jpeg and (jpeg is None or self._look_context.get(slot) == meta):
             return
         if jpeg is None:
             self._looks.pop(slot, None)
+            self._look_context.pop(slot, None)
             self._budget.last_pair = self._budget.last_decision = None
         else:
             self._looks[slot] = jpeg
+            self._look_context[slot] = meta
         self._revision += 1
 
     def set_preferences(self, occasion: str, preference: str) -> None:
@@ -204,7 +220,8 @@ class StylistSession:
 
     def _pair_digest(self) -> bytes:
         digest = hashlib.blake2b(key=self._budget.salt, digest_size=24)
-        for data in (self._looks["A"], self._looks["B"], self.occasion.encode(), self.preference.encode()):
+        for data in (self._looks["A"], self._looks["B"], self.look_label("A").encode(), self.look_label("B").encode(),
+                     self.occasion.encode(), self.preference.encode()):
             digest.update(len(data).to_bytes(4, "big"))
             digest.update(data)
         return digest.digest()
@@ -283,7 +300,8 @@ class StylistSession:
             self._score = None
             try:
                 self._score = await asyncio.wait_for(
-                    decisions.decide(key, self.looks, self.occasion, self.preference), timeout=5
+                    decisions.decide(key, self.looks, self.occasion, self.preference,
+                                     {slot: self.look_label(slot) for slot in self._looks}), timeout=5
                 )
             except Exception:
                 # Provider errors may include submitted image data. Never echo or log their bodies.

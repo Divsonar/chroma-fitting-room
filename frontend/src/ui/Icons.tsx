@@ -1,6 +1,10 @@
 import type { ReactNode } from 'react';
 
 const paths: Record<string, ReactNode> = {
+  pause:<><path d="M8 5v14M16 5v14" strokeWidth="3.5"/></>,
+  play:<path d="m7 4 13 8-13 8z"/>,
+  undo:<path d="m8 5-5 5 5 5m-4-5h10a6 6 0 0 1 6 6v2"/>,
+  activity:<path d="M2 12h4l3-7 5 15 3-10 2 2h3"/>,
   arrow: <><path d="M4.5 12h14.3m-5.6-5.6 5.6 5.6-5.6 5.6"/></>,
   diagonal: <><path d="M5 19 18 6M7 6h11v11"/></>,
   camera: <><rect x="3" y="6" width="13" height="12" rx="2.5"/><path d="m16 10 5-3v10l-5-3"/></>,

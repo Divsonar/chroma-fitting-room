@@ -1,14 +1,17 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { cameraConstraints, getFrame, imageData, MirrorAudio, packet } from "./media";
 import type { FacingMode, Slot } from "./media";
+import type { StudioBridge, StudioClientMessage, StudioEvent } from "../studio/contracts";
+import { itemById } from "../studio/contracts";
 
 export type { Slot } from "./media";
 export type Status = "idle" | "requesting" | "connecting" | "listening" | "speaking" | "reconnecting" | "ended" | "error";
-export type Look = { image: string; label: string };
+export type Look = { image: string; label: string; mode?: "physical" | "composite"; itemIds?: string[] };
 export type Swatch = { name: string; hex: string };
 type Looks = Record<Slot, Look | null>;
 type StartOptions = { voiceCapture?: boolean };
 type ServerMessage =
+  | StudioEvent
   | { type: "ready"; resume: string; model: string }
   | { type: "reconnecting" | "interrupted" | "turn_complete" | "wearer_speaking" }
   | { type: "caption"; speaker: string; text: string }
@@ -44,7 +47,9 @@ function loadLooks(): Looks {
     for (const slot of ["A", "B"] as const) {
       const image = data?.[slot]?.image;
       if (typeof image === "string" && image.length <= 214000 && /^data:image\/jpeg;base64,\/9j\//.test(image)) {
-        looks[slot] = { image, label: "Option " + slot };
+        const mode = data[slot].mode === "composite" ? "composite" : "physical";
+        const itemIds = Array.isArray(data[slot].itemIds) ? data[slot].itemIds.filter((id: unknown) => typeof id === "string" && itemById.has(id)).slice(0, 4) : [];
+        looks[slot] = { image, label: "Option " + slot, mode, itemIds };
       }
     }
     return looks;
@@ -88,7 +93,13 @@ class Mirror {
   private speechFrames = 0;
   private captureID = 0;
   private voiceRequest: string | null = null;
-  private staged: Partial<Record<Slot, { id: number; image: string }>> = {};
+  private staged: Partial<Record<Slot, { id: number; look: Look }>> = {};
+  private studio: StudioBridge | null = null;
+  bindStudio = (studio: StudioBridge) => {
+    this.studio = studio;
+    return () => { if (this.studio === studio) this.studio = null; };
+  };
+  sendStudio = (message: StudioClientMessage) => this.send(message);
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -133,6 +144,7 @@ class Mirror {
   }
   private finish(status: "ended" | "error", error: string | null = null) {
     this.release();
+    this.studio?.ended();
     this.update({ status, error, stream: null, muted: false, cameraOn: false, level: 0,
       canSwitchCamera: false, voiceCapture: false, pendingCapture: null, comparisonPending: false, caption: "" });
   }
@@ -217,7 +229,7 @@ class Mirror {
     this.connectTimer = window.setTimeout(() => {
       if (!this.ready && this.socket === socket) socket.close();
     }, 16000);
-    socket.onopen = () => socket.send(JSON.stringify({ type: "start", resume: this.resume }));
+    socket.onopen = () => socket.send(JSON.stringify({ type: "start", resume: this.resume, studio: !!this.studio }));
     socket.onmessage = event => {
       if (this.socket !== socket || generation !== this.generation) return;
       if (event.data instanceof ArrayBuffer) {
@@ -248,6 +260,7 @@ class Mirror {
     this.audio?.interrupt();
     if (this.state.pendingCapture && status === "listening") this.declineCapture();
     if (status === "reconnecting") {
+      this.studio?.disconnected();
       this.staged = {};
       this.voiceRequest = null;
     }
@@ -272,7 +285,11 @@ class Mirror {
         for (const slot of ["A", "B"] as const) {
           if (this.state.looks[slot]) looks[slot] = imageData(this.state.looks[slot]!.image);
         }
-        this.send({ type: "sync", looks, occasion: this.state.occasion, preference: this.preference, greet: !this.greeted });
+        const lookModes = Object.fromEntries(Object.entries(this.state.looks).filter(([,v]) => v).map(([slot,v]) => [slot, v!.mode || "physical"]));
+        const lookItems = Object.fromEntries(Object.entries(this.state.looks).filter(([,v]) => v).map(([slot,v]) => [slot, v!.itemIds || []]));
+        this.send({ type: "sync", looks, lookModes, lookItems, studio: this.studio?.snapshot(),
+          occasion: this.state.occasion, preference: this.preference, greet: !this.greeted });
+        this.studio?.connected();
         if (!this.state.cameraOn) this.send({ type: "camera", on: false });
         this.greeted = true;
         this.update({ status: "listening", error: null });
@@ -285,6 +302,9 @@ class Mirror {
       case "interrupted": this.interrupt("listening"); break;
       case "turn_complete": this.newCaption = true; this.remoteTurnEnded = true; break;
       case "wearer_speaking": this.stopPlaybackTail(); break;
+      case "studio_plan":
+      case "studio_cancel":
+      case "studio_notice": this.studio?.receive(msg); break;
       case "caption": {
         if (msg.speaker === "You") this.stopPlaybackTail();
         const fresh = this.newCaption || this.captionSpeaker !== msg.speaker;
@@ -317,7 +337,7 @@ class Mirror {
         if (staged?.id !== msg.id) break;
         delete this.staged[msg.slot];
         if (msg.accepted) {
-          const look = { image: staged.image, label: "Option " + msg.slot };
+          const look = staged.look;
           this.update({ looks: { ...this.state.looks, [msg.slot]: look },
             ...emptyComparison, palette: [], lighting: "", error: null });
         }
@@ -351,16 +371,23 @@ class Mirror {
   private take(slot: Slot, voice: boolean) {
     if (!voice && this.state.pendingCapture && this.state.pendingCapture !== slot) this.declineCapture();
     window.clearTimeout(this.confirmTimer);
-    const photo = this.active() && this.state.cameraOn && getFrame(this.video);
+    const state = this.studio?.snapshot();
+    const itemIds = Object.values(state?.outfit ?? {}).map(worn => worn.itemId);
+    const composite = itemIds.length > 0;
+    const anchored = state && itemIds.every(id => itemById.get(id)?.anchor === "torso" ? state.tracking.torso : state.tracking.face);
+    const photo = this.active() && this.state.cameraOn && (composite
+      ? anchored && this.studio?.composite()
+      : getFrame(this.video));
     if (!photo) {
       if (voice) this.send({ type: "snapshot", slot, voice, request: this.voiceRequest, declined: true });
       if (voice) this.voiceRequest = null;
-      this.update({ pendingCapture: null, error: "Wait for a clear camera frame before capturing a look." });
+      this.update({ pendingCapture: null, error: composite ? "Bring your face and the selected garments into view before capturing this AR look." : "Wait for a clear camera frame before capturing a look." });
       return;
     }
     const id = ++this.captureID;
-    this.staged[slot] = { id, image: photo };
-    this.send({ type: "snapshot", slot, id, voice, request: voice ? this.voiceRequest : null, data: imageData(photo) });
+    const mode = composite ? "composite" : "physical";
+    this.staged[slot] = { id, look: { image: photo, label: "Option " + slot, mode, itemIds } };
+    this.send({ type: "snapshot", slot, id, voice, mode, itemIds, request: voice ? this.voiceRequest : null, data: imageData(photo) });
     if (voice) this.voiceRequest = null;
     this.update({ pendingCapture: null });
   }
@@ -457,7 +484,8 @@ export default function useMirror() {
       mirror.dispose();
     };
   }, [mirror]);
-  return { ...state, start: mirror.start, end: mirror.end, toggleMute: mirror.toggleMute, toggleCamera: mirror.toggleCamera,
+  return { ...state, bindStudio: mirror.bindStudio, sendStudio: mirror.sendStudio,
+    start: mirror.start, end: mirror.end, toggleMute: mirror.toggleMute, toggleCamera: mirror.toggleCamera,
     switchCamera: mirror.switchCamera, toggleCaptions: mirror.toggleCaptions, capture: mirror.capture, compare: mirror.compare,
     clearLooks: mirror.clearLooks, saveLooks: mirror.saveLooks, setOccasion: mirror.setOccasion, confirmCapture: mirror.confirmCapture,
     declineCapture: mirror.declineCapture };
