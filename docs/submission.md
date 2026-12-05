@@ -27,3 +27,13 @@ Hold a shirt up to your camera and tell Muse, “Add this shirt to my wardrobe.�
 The demo uses a synthetic wearer and shopper voice. The viewer-facing app requests permission for the viewer’s own devices. Shape and movement are approximations for visual styling. Fabric drape and product sizing still need an in-person fitting. [Setup, verification and limitations](../README.md)
 
 An independent browser test ran the deployed landmarkers and WebGL renderer against recorded footage of people raising their arms, leaning and turning. It measured wrist, torso and actual skinned cuff movement. A separate real Google session imported two distinct garments, one via voice, and returned 344,642 bytes of native audio. [Verification details](../README.md#verification)
+
+The shoulder regression used the same checked shirt and imported blazer as the film. In the final deployed render the shirt was visible through the front opening and at the cuffs, with zero check-colored pixels across the 5,857 sampled opaque shoulder pixels.
+
+## In the 2:36 film
+
+At **0:33**, the spoken request adds the checked shirt from the camera. Hue asks which colors to emphasize and Form asks about layers. At **0:50**, Muse carries the requested shirt to the wearer after hearing the answer. The browser confirms placement. At **1:25**, the shopper inspects a separately imported forest-green blazer. The shopper interrupts Muse to dress for dinner, and the two saved looks appear together at **2:16**. After clarification, Gemini Decisions recommends B with **0.9221** confidence. The film contains five acknowledged styling plans and preserves the native audio throughout. [Cursor handoff](3d-cursor.jpg) · [Fitted look](3d-studio.jpg) · [A/B result](3d-comparison.jpg)
+
+To try the film’s custom model, download the forest blazer, open **Import garment → 3D model**, choose **Midnight tailored jacket** as the compatible template, and select the file. It appears in the rail as a GLB import. [Download the forest blazer](https://raw.githubusercontent.com/Divsonar/chroma-fitting-room/v3.0.0/docs/forest-dinner-blazer.glb)
+
+Two details illustrate model uncertainty. The optional input transcript shortened “Add this shirt to my wardrobe” to “Add this robe.” The camera import still identified the checked shirt. The palette called the custom forest-green jacket navy. Its embedded material remained green in the mirror.

@@ -4,3 +4,4 @@ frontend/public/tracking/LICENSE.txt -text -diff
 frontend/public/tracking/NOTICE.txt -text -diff
 frontend/public/wardrobe/*.glb binary
 frontend/public/wardrobe/*.webp binary
+docs/*.glb binary
