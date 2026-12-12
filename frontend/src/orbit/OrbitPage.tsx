@@ -4,7 +4,7 @@ import poster from "./assets/orbit-fallback.webp";
 import { finishes } from "./palette";
 import "./orbit.css";
 
-const roomURL = "/?room=live";
+const roomURL = "/?room=demo";
 const pages = [
   { id: "style-orbit", name: "The Style Orbit" },
   { id: "see", name: "See yourself differently" },
@@ -18,7 +18,7 @@ const palette = [
 ] as const;
 
 function EnterRoom() {
-  return <a className="orbit-enter" href={roomURL}>Enter the fitting room <Icon name="arrow" size={18}/></a>;
+  return <a className="orbit-enter" href={roomURL}>Try the offline demo <Icon name="arrow" size={18}/></a>;
 }
 
 function OrbitMark() {
@@ -148,7 +148,7 @@ export default function OrbitPage() {
     </div>
     <header className="orbit-header">
       <a className="orbit-wordmark" href="#style-orbit" aria-label="Chroma home"><Aperture size={29}/>CHROMA</a>
-      <nav aria-label="Main navigation"><a href="#see">The experience</a><a href={roomURL}>Fitting room <Icon name="diagonal" size={12}/></a></nav>
+      <nav aria-label="Main navigation"><a href={roomURL}>Offline demo</a><a href="/?room=live">Live studio <Icon name="diagonal" size={12}/></a></nav>
       <span className="orbit-credit"><Icon name="audio" size={16}/> Powered by <b>Gemini</b></span>
     </header>
     <main className="orbit-story" ref={story}>

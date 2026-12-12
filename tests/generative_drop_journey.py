@@ -165,6 +165,7 @@ async def run(channel):
             fixture = Fixture()
             await page.route_web_socket("**/ws/live", fixture.socket)
             await page.route("**/api/mirror/generate", fixture.image)
+            await page.route("**/api/live/status", lambda route: route.fulfill(json={"available": True}))
             try:
                 await prepare(page, origin)
                 cards = page.locator("[data-ref-id]")
