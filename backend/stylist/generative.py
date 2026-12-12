@@ -31,7 +31,8 @@ For a single supported garment on the wearer, use capture_try_on directly with t
 For accessories, multi-piece changes, or other transformations use edit; target a generated look if one exists, otherwise request a consented current camera still.
 Use reference when asked to add a garment, setting referenceSource to camera for a held-up garment, upload for a file, or description for a text-described reference.
 When the wearer submits a reference photo use describe_mirror_reference with the submitted ID and observations of that garment. No capture or generation is needed.
-When the browser is rendering, keep answering spoken questions. Only a completed action response confirms success.
+When the browser is rendering, keep answering spoken questions. If the wearer explicitly asks for a different try-on or edit, request that action
+on the new turn. For a request only to select a piece, use select alone. Only a completed action response confirms success.
 For 'remember A/B', use save with the slot and current look. For 'compare A and B', call act_on_mirror with compare once to acquire both labeled generated
 images. Include the wearer's stated comparison criteria in that action's instruction, without predicting a winner.
 Only then use compare_looks with the issued request_id and obey the verified comparison result. If no evidence is available, ask for it.
@@ -83,7 +84,7 @@ def key(value):
 
 
 def context(raw):
-    if not isinstance(raw,dict) or set(raw)-{"items","looks","selectedId","activeLookId","slotA","slotB","hasReference","busy"}:
+    if not isinstance(raw,dict) or set(raw)-{"items","looks","selectedId","activeLookId","slotA","slotB","hasReference","busy","busyKind"}:
         raise ValueError("Invalid mirror state.")
     result = {}
     for group,extra,limit in (("items","category",48),("looks","itemId",32)):
@@ -111,6 +112,10 @@ def context(raw):
         if type(raw.get(flag,False)) is not bool:
             raise ValueError("Invalid mirror status.")
         result[flag]=raw.get(flag,False)
+    if raw.get("busyKind") is not None:
+        if not result["busy"] or raw["busyKind"] not in ("try_on","edit","reference"):
+            raise ValueError("Invalid active image operation.")
+        result["busyKind"]=raw["busyKind"]
     return result
 
 
@@ -188,6 +193,7 @@ class GenerativeBridge:
         self.stream=stream
         self.ledger=stream.ticket.mirror_ledger
         self.state=context({})
+        self.busy_since_turn=0
         self.calls={}
         self.timers={}
         self.pending_reference=None
@@ -209,6 +215,8 @@ class GenerativeBridge:
                 for slot in ("A","B"): self.stream.stylist.set_look(slot,None)
                 await self.stream.evidence.set_locked(False)
                 await self.stream.ws.send_json({"type":"comparison_cancelled","clear":True})
+        if updated["busy"] and (not self.state["busy"] or updated.get("busyKind")!=self.state.get("busyKind")):
+            self.busy_since_turn=self.ledger.turn
         self.state=updated
         if reconnect:
             pending=[ident for ident,r in self.ledger.records.items() if r.result is None]
@@ -317,8 +325,6 @@ class GenerativeBridge:
             chosen=action(call.args or {},self.state)
             if not self.ledger.turn:
                 raise ValueError("Wait for a spoken or typed request from the wearer.")
-            if any(r.result is None for r in self.ledger.records.values()) or self.state["busy"] and chosen["kind"] in GENERATE:
-                raise ValueError("An action is already running. Wait for its actual outcome.")
             for r in self.ledger.records.values():
                 same_targets=all(r.action.get(k)==chosen.get(k) for k in ("kind","itemId","lookId","otherLookId","slot","referenceSource"))
                 if r.turn==self.ledger.turn and (same_targets or
@@ -326,6 +332,24 @@ class GenerativeBridge:
                     raise ValueError("This request was already handled. Wait for a new wearer request before repeating it.")
             if len(self.ledger.records)>=48:
                 raise ValueError("The session action limit has been reached.")
+            pending=[r for r in self.ledger.records.values() if r.result is None]
+            replacing=None
+            if pending:
+                if (len(pending)!=1 or chosen["kind"] not in GENERATE or pending[0].action["kind"] not in GENERATE
+                        or self.ledger.turn<=pending[0].turn):
+                    raise ValueError("An action is already running. Wait for its actual outcome.")
+                replacing=pending[0]
+                old=replacing.action
+                if (old["kind"]==chosen["kind"] and old.get("itemId")==chosen.get("itemId")
+                        and old.get("lookId")==chosen.get("lookId")
+                        and old["instruction"].casefold()==chosen["instruction"].casefold()):
+                    raise ValueError("This same image request is still running.")
+            if self.state["busy"] and chosen["kind"] in GENERATE:
+                # Old clients and reference creation do not identify a replaceable
+                # render. A manual render may be replaced only on a subsequent turn.
+                if (self.state.get("busyKind") not in ("try_on","edit") or
+                        replacing is None and self.ledger.turn<=self.busy_since_turn):
+                    raise ValueError("An action is already running. Wait for its actual outcome.")
         except ValueError as exc:
             await self.stream.answer_call(call,{"status":"declined","reason":str(exc)})
             return
@@ -334,7 +358,13 @@ class GenerativeBridge:
         self.ledger.records[ident]=Record(call.id,chosen,self.ledger.turn)
         self.calls[ident]=call
         self.watch(ident)
+        previous_call=None
+        if replacing:
+            previous_call=self.retire(replacing, "superseded", "The wearer's newer styling request replaced this action.")
+            await self.stream.ws.send_json({"type":"mirror_cancel","id":replacing.action["id"]})
         await self.stream.ws.send_json({"type":"mirror_action","action":chosen})
+        if previous_call:
+            await self.stream.answer_call(previous_call,replacing.result,scheduling="SILENT")
 
     async def ack(self, msg):
         ident=key(msg.get("id")); record=self.ledger.records.get(ident)
@@ -393,13 +423,17 @@ class GenerativeBridge:
         elif call:
             await self.stream.answer_call(call,result)
 
+    def retire(self, record, status, message):
+        ident=record.action["id"]
+        record.cancelled=True
+        record.result={"status":status,"message":message}
+        if timer:=self.timers.pop(ident,None): timer.cancel()
+        return self.calls.pop(ident,None)
+
     async def cancelled(self, ids):
         for ident,record in self.ledger.records.items():
             if record.call_id in ids and record.result is None:
-                record.cancelled=True
-                record.result={"status":"declined","message":"The native stylist cancelled this action."}
-                self.calls.pop(ident,None)
-                if timer:=self.timers.pop(ident,None): timer.cancel()
+                self.retire(record, "declined", "The native stylist cancelled this action.")
                 await self.stream.ws.send_json({"type":"mirror_cancel","id":ident})
 
     async def close(self):

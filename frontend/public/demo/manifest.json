@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "original": "/demo/original.webp",
+  "items": [
+    {
+      "id": "midnight-blazer",
+      "name": "Midnight blazer",
+      "category": "Tailored blazer",
+      "color": "Midnight navy",
+      "hex": "#22222E",
+      "description": "A single-breasted navy blazer with notch lapels and dark buttons.",
+      "note": "The dark wool and narrow lapels make a crisp outline for an evening outfit.",
+      "image": "/demo/midnight-blazer.webp",
+      "result": "/demo/midnight-look.webp",
+      "model": "virtual-try-on-001",
+      "source": "Recorded try-on from the original Chroma demo film."
+    },
+    {
+      "id": "emerald-jacket",
+      "name": "Emerald linen blazer",
+      "category": "Linen blazer",
+      "color": "Emerald green",
+      "hex": "#175442",
+      "description": "A fitted green linen blazer with a notched collar and a single brass button.",
+      "note": "The brass button stands out against saturated green. The visible weave gives the tailoring a softer finish.",
+      "image": "/demo/emerald-jacket.webp",
+      "result": "/demo/emerald-look.webp",
+      "model": "virtual-try-on-001",
+      "source": "Recorded Google Cloud try-on of a Gemini-generated garment reference."
+    },
+    {
+      "id": "burgundy-shirt",
+      "name": "Burgundy check shirt",
+      "category": "Button-down shirt",
+      "color": "Burgundy",
+      "hex": "#610A1A",
+      "description": "A burgundy and cream gingham shirt with long sleeves and a point collar.",
+      "note": "The repeated cream checks create stronger contrast across the outfit. The soft collar suits a casual setting.",
+      "image": "/demo/burgundy-shirt.webp",
+      "result": "/demo/burgundy-look.webp",
+      "model": "virtual-try-on-001",
+      "source": "Recorded Google Cloud try-on of Chroma’s synthetic sample shirt."
+    }
+  ],
+  "comparison": {
+    "title": "How the two looks compare",
+    "reason": "Compare the outline at the shoulders, the contrast with the trousers and how each fabric suits your occasion.",
+    "lighting": "Swatches approximate the color in each prepared garment photograph under its studio lighting."
+  }
+}

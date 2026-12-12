@@ -63,8 +63,7 @@ async def run(args):
                     output["spoken_repetitions"].append(label)
 
         try:
-            await page.goto(origin, wait_until="domcontentloaded")
-            await page.get_by_role("link",name="Enter the fitting room").first.click(timeout=25000)
+            await page.goto(origin + "/?room=live", wait_until="domcontentloaded")
             await page.get_by_role("button",name="Session guide").click()
             await page.get_by_role("link",name="Open the 3D fitting studio").click()
             await page.evaluate("""async data=>{

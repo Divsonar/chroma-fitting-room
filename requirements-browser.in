@@ -1,0 +1,2 @@
+# Match the browser binaries in the Microsoft Playwright verification image.
+playwright==1.65.3

@@ -18,23 +18,31 @@ class ConfigurationError(Exception):
     pass
 
 
-def create_client() -> genai.Client:
+def configuration_error() -> str | None:
+    """Describe settings locally. Checking the archive must never contact Google."""
     provider = os.getenv("GEMINI_PROVIDER", "developer").strip().lower()
     if provider == "vertex":
-        project = os.getenv("GOOGLE_CLOUD_PROJECT")
-        location = os.getenv("GOOGLE_CLOUD_LOCATION")
-        if not project or not location:
-            raise ConfigurationError("The mirror needs its Google Cloud project and model location configured.")
-        return genai.Client(vertexai=True, project=project, location=location)
+        if not os.getenv("GOOGLE_CLOUD_PROJECT") or not os.getenv("GOOGLE_CLOUD_LOCATION"):
+            return "Set GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION and configure Application Default Credentials to use Vertex AI."
+        return None
     if provider != "developer":
-        raise ConfigurationError("The mirror's Gemini provider needs configuration.")
-    key = os.getenv("GEMINI_API_KEY")
-    if not key:
-        raise ConfigurationError("Gemini Live is waiting for the host to connect its Google API key.")
+        return "Set GEMINI_PROVIDER to developer or vertex on the server."
+    if not os.getenv("GEMINI_API_KEY", "").strip():
+        return "Set GEMINI_API_KEY on the server to enable Gemini Live, or open the offline demo."
+    return None
+
+
+def create_client() -> genai.Client:
+    error = configuration_error()
+    if error:
+        raise ConfigurationError(error)
+    if os.getenv("GEMINI_PROVIDER", "developer").strip().lower() == "vertex":
+        return genai.Client(vertexai=True, project=os.environ["GOOGLE_CLOUD_PROJECT"],
+                            location=os.environ["GOOGLE_CLOUD_LOCATION"])
     # The SDK appends "/ws/..." to this base verbatim. Keep the published
     # Developer Live endpoint and version explicit across SDK default changes.
     options = types.HttpOptions(api_version="v1beta", base_url="https://generativelanguage.googleapis.com")
-    return genai.Client(vertexai=False, api_key=key, http_options=options)
+    return genai.Client(vertexai=False, api_key=os.environ["GEMINI_API_KEY"], http_options=options)
 
 
 def session_instruction(studio: bool, uncertain: bool = False, *, digital: bool = False) -> str:

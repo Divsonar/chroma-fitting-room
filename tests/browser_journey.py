@@ -106,8 +106,7 @@ async def permission_test(browser, origin, peer):
                 "setting": "denied", "origin": origin,
                 "browserContextId": target["targetInfo"]["browserContextId"],
             })
-        await page.goto(origin)
-        await page.get_by_role("link", name="Enter the fitting room").first.click()
+        await page.goto(origin + "/?room=live")
         await page.get_by_role("button", name="Start live session").click()
         await page.get_by_role("button", name="Continue to camera").click()
         await expect(page.get_by_role("alert")).to_contain_text("Allow camera and microphone")
@@ -280,8 +279,12 @@ async def main(seconds, channel):
     if not Path("frontend/dist/index.html").is_file():
         raise SystemExit("Build frontend/dist before running the browser journey.")
     peer = ScriptedPeer()
-    with socket.socket() as listener, patch("backend.live.router.create_client", return_value=peer), \
-            patch("backend.stylist.decisions.configured_key", return_value=None):
+    with (
+        socket.socket() as listener,
+        patch("backend.live.router.create_client", return_value=peer),
+        patch("backend.main.configuration_error", return_value=None),
+        patch("backend.stylist.decisions.configured_key", return_value=None),
+    ):
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]

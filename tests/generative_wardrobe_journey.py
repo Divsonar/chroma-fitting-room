@@ -108,12 +108,9 @@ def check(origin, speech_dir, channel):
             assert generated_id and generated_id != uploaded_id
             generated = page.locator(f'[data-ref-id="{generated_id}"]')
             assert generated.locator("img").get_attribute("src") == generated_image["image"]
-            page.locator(f'[data-ref-id="{uploaded_id}"]').click()
-            generated.click()
-            expect(generated).to_have_attribute("aria-pressed", "true")
-
             with page.expect_response(image_response("try_on"), timeout=100_000) as try_on:
-                page.get_by_role("button", name="Try on", exact=True).click()
+                generated.click()
+            expect(generated).to_have_attribute("aria-pressed", "true")
             assert try_on.value.ok, f"Try-on returned HTTP {try_on.value.status}."
             fitted = try_on.value.json()
             assert fitted["model"] == "virtual-try-on-001"

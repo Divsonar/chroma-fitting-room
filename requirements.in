@@ -1,0 +1,8 @@
+# Direct runtime dependencies. Resolve the hash-locked requirements.txt with uv.
+fastapi==0.165.1
+uvicorn==0.55.0
+websockets==17.4
+google-genai==3.7.0
+httpx==0.29.0
+python-dotenv==1.2.4
+Pillow==12.3.0
